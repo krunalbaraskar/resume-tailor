@@ -38,6 +38,11 @@ class Settings(BaseSettings):
     # If the model declines a request, let the API retry it on a fallback model.
     anthropic_use_fallbacks: bool = True
 
+    # LaTeX -> PDF. auto = pdflatex if installed, else tectonic, else no PDF (.tex still saved).
+    compiler_provider: str = "auto"  # auto | pdflatex | tectonic | fake | none
+    pdflatex_path: str = ""  # leave empty to find "pdflatex" on PATH
+    tectonic_path: str = ""  # leave empty to find "tectonic" on PATH
+
     # Scope guard
     guard_llm_enabled: bool = True  # False = rule-based checks only (no classifier call)
     guard_blocklist_extra: str = ""  # comma-separated extra regex patterns

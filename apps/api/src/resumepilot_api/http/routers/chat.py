@@ -3,7 +3,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 
 from resumepilot_api.adapters.orm import Message
-from resumepilot_api.core.providers import get_embedder, get_llm
+from resumepilot_api.core.providers import get_compiler, get_embedder, get_llm
 from resumepilot_api.http.dependencies import (
     CurrentUser,
     DbDep,
@@ -28,6 +28,7 @@ async def send_message(body: MessageIn, user: CurrentUser, db: DbDep) -> Streami
         content=body.content,
         llm=get_llm(),
         embedder=get_embedder(),
+        compiler=get_compiler(),
     )
     return StreamingResponse(to_sse(events), media_type="text/event-stream", headers=SSE_HEADERS)
 

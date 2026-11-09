@@ -1,0 +1,234 @@
+"""Turns a structured Resume into a .tex file, reusing the user's own template styling.
+
+Safety: every value coming from the model or the user's files goes through `esc()` /
+`safe_url()`, so it can only ever be text, never LaTeX commands.
+"""
+
+import re
+
+from resumepilot_api.domain.resume import Resume
+
+# The macros our body uses. A user template must define all of them to be reused.
+REQUIRED_MACROS = (
+    r"\resumeItem",
+    r"\resumeSubheading",
+    r"\resumeProjectHeading",
+    r"\resumeItemListStart",
+    r"\resumeItemListEnd",
+    r"\resumeSubHeadingListStart",
+    r"\resumeSubHeadingListEnd",
+)
+
+DEFAULT_PREAMBLE = r"""\documentclass[letterpaper,11pt]{article}
+
+\usepackage{latexsym}
+\usepackage[empty]{fullpage}
+\usepackage{titlesec}
+\usepackage{marvosym}
+\usepackage[usenames,dvipsnames]{color}
+\usepackage{verbatim}
+\usepackage{enumitem}
+\usepackage[hidelinks]{hyperref}
+\usepackage{fancyhdr}
+\usepackage[english]{babel}
+\usepackage{tabularx}
+\ifdefined\pdfgentounicode\input{glyphtounicode}\fi
+
+\pagestyle{fancy}
+\fancyhf{}
+\renewcommand{\headrulewidth}{0pt}
+\renewcommand{\footrulewidth}{0pt}
+
+\addtolength{\oddsidemargin}{-0.5in}
+\addtolength{\evensidemargin}{-0.5in}
+\addtolength{\textwidth}{1in}
+\addtolength{\topmargin}{-0.8in}
+\addtolength{\textheight}{1.0in}
+
+\urlstyle{same}
+\raggedbottom
+\raggedright
+\setlength{\tabcolsep}{0in}
+
+\titleformat{\section}
+{\vspace{-8pt}\scshape\raggedright\large}
+{}{0em}{}[\color{black}\titlerule\vspace{-5pt}]
+
+\ifdefined\pdfgentounicode\pdfgentounicode=1\fi
+
+\newcommand{\resumeItem}[1]{
+    \item\small{#1\vspace{-2pt}}
+}
+
+\newcommand{\resumeSubheading}[4]{%
+    \vspace{-1pt}\item
+    \begin{tabular*}{0.97\textwidth}[t]{l@{\extracolsep{\fill}}r}
+        \textbf{#1} & #2 \\
+        \textit{\small#3} & \textit{\small #4} \\
+    \end{tabular*}\vspace{-5pt}
+}
+
+\newcommand{\resumeProjectHeading}[2]{
+    \vspace{-1pt}\item
+    \begin{tabular*}{0.97\textwidth}{l@{\extracolsep{\fill}}r}
+        \small#1 & #2 \\
+    \end{tabular*}\vspace{-5pt}
+}
+
+\newcommand{\resumeItemListStart}{
+    \begin{itemize}[leftmargin=0.15in, itemsep=1pt]
+}
+
+\newcommand{\resumeItemListEnd}{
+    \end{itemize}\vspace{-5pt}
+}
+
+\newcommand{\resumeSubHeadingListStart}{
+    \begin{itemize}[leftmargin=0.15in, label={}]
+}
+
+\newcommand{\resumeSubHeadingListEnd}{
+    \end{itemize}
+}
+"""
+
+_SPECIALS = {
+    "\\": r"\textbackslash{}",
+    "&": r"\&",
+    "%": r"\%",
+    "$": r"\$",
+    "#": r"\#",
+    "_": r"\_",
+    "{": r"\{",
+    "}": r"\}",
+    "~": r"\textasciitilde{}",
+    "^": r"\textasciicircum{}",
+}
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+_URL_OK = re.compile(r"^https?://[^\s{}\\<>\"']+$", re.IGNORECASE)
+_EMAIL_OK = re.compile(r"^[\w.+-]+@[\w-]+(\.[\w-]+)+$")
+
+
+def esc(text: str) -> str:
+    """Make arbitrary text safe to place inside LaTeX."""
+    text = _CONTROL.sub("", " ".join(text.split()))  # also collapses newlines/tabs
+    return "".join(_SPECIALS.get(ch, ch) for ch in text)
+
+
+def safe_url(url: str) -> str | None:
+    """Return the URL ready for \\href{...}, or None if it isn't a plain http(s) link."""
+    url = url.strip()
+    if not _URL_OK.match(url):
+        return None
+    return url.replace("%", r"\%").replace("#", r"\#")
+
+
+def _link(url: str, label: str) -> str:
+    safe = safe_url(url)
+    return rf"\href{{{safe}}}{{\underline{{{label}}}}}" if safe else label
+
+
+_GLYPH_INPUT = re.compile(r"^\\input\{glyphtounicode\}[ \t]*$", re.MULTILINE)
+_GLYPH_FLAG = re.compile(r"^\\pdfgentounicode\s*=\s*1[ \t]*$", re.MULTILINE)
+
+
+def _engine_safe(preamble: str) -> str:
+    """pdfTeX-only lines break XeTeX engines like tectonic; run them only where defined."""
+    preamble = _GLYPH_INPUT.sub(r"\\ifdefined\\pdfgentounicode\\input{glyphtounicode}\\fi", preamble)
+    return _GLYPH_FLAG.sub(r"\\ifdefined\\pdfgentounicode\\pdfgentounicode=1\\fi", preamble)
+
+
+def split_preamble(base_tex: str | None) -> str:
+    """The user's template up to \\begin{document}, if it defines our macros; else ours."""
+    if base_tex and r"\begin{document}" in base_tex:
+        preamble = base_tex.split(r"\begin{document}", 1)[0]
+        if r"\documentclass" in preamble and all(m in preamble for m in REQUIRED_MACROS):
+            return _engine_safe(preamble.rstrip()) + "\n"
+    return DEFAULT_PREAMBLE
+
+
+def _bullets(items: list[str]) -> list[str]:
+    items = [b for b in items if b.strip()]
+    if not items:
+        return []
+    return [r"\resumeItemListStart", *[rf"    \resumeItem{{{esc(b)}}}" for b in items],
+            r"\resumeItemListEnd"]
+
+
+def _header(resume: Resume) -> list[str]:
+    h = resume.header
+    parts: list[str] = []
+    if h.phone.strip():
+        parts.append(esc(h.phone))
+    if h.email.strip() and _EMAIL_OK.match(h.email.strip()):
+        e = h.email.strip()
+        parts.append(rf"\href{{mailto:{e}}}{{\underline{{{esc(e)}}}}}")
+    if h.linkedin.strip():
+        parts.append(_link(h.linkedin, "LinkedIn"))
+    if h.github.strip():
+        parts.append(_link(h.github, "GitHub"))
+    lines = [r"\begin{center}",
+             rf"    \textbf{{\Large \scshape {esc(h.name) or 'YOUR NAME'}}} \\ \vspace{{2pt}}",
+             r"    \small"]
+    lines.append("    " + " $|$ ".join(parts) if parts else "")
+    lines.append(r"\end{center}")
+    return lines
+
+
+def render_body(resume: Resume) -> str:
+    out = _header(resume)
+
+    if resume.education:
+        out += ["", r"\section{Education}", r"\resumeSubHeadingListStart"]
+        for e in resume.education:
+            out += [r"    \resumeSubheading",
+                    f"        {{{esc(e.institution)}}}{{{esc(e.location)}}}",
+                    f"        {{{esc(e.degree)}}}{{{esc(e.dates)}}}"]
+        out.append(r"\resumeSubHeadingListEnd")
+
+    if resume.experience:
+        out += ["", r"\section{Work Experience}", r"\resumeSubHeadingListStart"]
+        for x in resume.experience:
+            company = _link(x.url, esc(x.company)) if x.url else esc(x.company)
+            out += [r"    \resumeSubheading",
+                    f"        {{{company}}}{{{esc(x.location)}}}",
+                    f"        {{{esc(x.title)}}}{{{esc(x.dates)}}}",
+                    *_bullets(x.bullets)]
+        out.append(r"\resumeSubHeadingListEnd")
+
+    if resume.projects:
+        out += ["", r"\section{Projects}", r"\resumeSubHeadingListStart"]
+        for p in resume.projects:
+            name = rf"\textbf{{{esc(p.name)}}}"
+            if safe_url(p.url):
+                name = rf"\textbf{{\underline{{\href{{{safe_url(p.url)}}}{{{esc(p.name)}}}}}}}"
+            tech = f" $|$ \\emph{{{esc(', '.join(p.tech))}}}" if p.tech else ""
+            out += [r"    \resumeProjectHeading", f"        {{{name}{tech}}}{{{esc(p.year)}}}",
+                    *_bullets(p.bullets)]
+        out.append(r"\resumeSubHeadingListEnd")
+
+    groups = [g for g in resume.skills if g.items]
+    if groups:
+        out += ["", r"\section{Skills}", r"\begin{itemize}[leftmargin=0.15in,itemsep=0pt]"]
+        out += [rf"    \item \textbf{{{esc(g.label)}:}} {esc(', '.join(g.items))}" for g in groups]
+        out.append(r"\end{itemize}")
+
+    if resume.achievements:
+        out += ["", r"\section{Achievements}", r"\begin{itemize}[leftmargin=0.15in,itemsep=1pt]"]
+        for a in resume.achievements:
+            date = rf" \hfill {esc(a.date)}" if a.date.strip() else ""
+            desc = f" {esc(a.description)}" if a.description.strip() else ""
+            out.append(rf"    \item \textbf{{{esc(a.title)}:}}{desc}{date}")
+        out.append(r"\end{itemize}")
+
+    return "\n".join(out)
+
+
+def render_tex(resume: Resume, base_tex: str | None = None) -> str:
+    """Full document: the user's preamble (or ours) + the generated body."""
+    return (
+        split_preamble(base_tex)
+        + "\n\\begin{document}\n\n"
+        + render_body(resume)
+        + "\n\n\\end{document}\n"
+    )

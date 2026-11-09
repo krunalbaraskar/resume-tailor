@@ -68,7 +68,23 @@ class FileOut(BaseModel):
     model_config = {"from_attributes": True}
 
 
-MAX_MESSAGE_CHARS = 20_000  # hard transport limit; the guard enforces the real 4,000 limit
+class OutputOut(BaseModel):
+    id: uuid.UUID
+    session_id: uuid.UUID
+    version: int
+    has_pdf: bool
+    warnings: list[str]
+    created_at: datetime
+
+    @classmethod
+    def from_row(cls, o) -> "OutputOut":
+        return cls(
+            id=o.id, session_id=o.session_id, version=o.version, has_pdf=o.pdf is not None,
+            warnings=o.warnings or [], created_at=o.created_at,
+        )
+
+
+MAX_MESSAGE_CHARS =20_000  # hard transport limit; the guard enforces the real 4,000 limit
 
 
 class MessageIn(BaseModel):

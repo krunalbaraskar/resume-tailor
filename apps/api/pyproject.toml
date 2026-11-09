@@ -20,10 +20,20 @@ dependencies = [
   "anthropic",
   "sentence-transformers>=6.2.0",
   "google-genai>=3.0.0",
+  "torch",  # declared directly so [tool.uv.sources] below can pick the CPU build on Linux
 ]
 
 [dependency-groups]
 dev = ["pytest", "pytest-asyncio", "httpx", "ruff", "mypy"]
+
+# On Linux (the Docker image) use the small CPU-only PyTorch; Windows keeps PyPI's build.
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
 
 [build-system]
 requires = ["hatchling"]

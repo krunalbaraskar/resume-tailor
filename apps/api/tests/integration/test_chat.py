@@ -132,12 +132,12 @@ def test_qa_works_without_a_jd(client, make_user):
     assert "FAKE ANSWER" in text_of(chat(client, user, sid, "Which of my projects used FastAPI?"))
 
 
-def test_tailor_is_not_ready_yet(client, make_user):
+def test_tailor_needs_a_jd_first(client, make_user):
     user = make_user()
-    sid = setup_session(client, user, jd="Backend Engineer")
+    sid = setup_session(client, user)  # no JD
     events = chat(client, user, sid, "Tailor my resume for this JD")
     assert events[-1][1]["task_type"] == "tailor"
-    assert "isn't available yet" in text_of(events)
+    assert "Paste the job description first" in text_of(events)
 
 
 def test_no_uploaded_files_gives_a_helpful_message(client, make_user):

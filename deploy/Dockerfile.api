@@ -1,0 +1,40 @@
+# API image: Python app + TeX Live's `pdflatex` (builds the resume PDFs).
+# Build context is apps/api (see docker-compose.yml).
+FROM python:3.12-slim-bookworm
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    UV_LINK_MODE=copy \
+    UV_PROJECT_ENVIRONMENT=/opt/venv \
+    PATH="/opt/venv/bin:$PATH" \
+    HF_HOME=/home/app/.cache/huggingface \
+    STORAGE_DIR=/data/storage
+
+# A minimal TeX Live (~270 MB) with every package the resume template uses
+# (fullpage, titlesec, enumitem, marvosym, hyperref, fancyhdr, tabularx, ...).
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      ca-certificates \
+      texlive-latex-base texlive-latex-recommended texlive-latex-extra texlive-fonts-recommended \
+ && rm -rf /var/lib/apt/lists/* \
+ && pip install --no-cache-dir uv \
+ && useradd --create-home --uid 1000 app \
+ && mkdir -p /data/storage /home/app/.cache/huggingface \
+ && chown -R app:app /data /home/app
+
+WORKDIR /app
+
+# Dependencies first (cached until pyproject.toml / uv.lock change).
+COPY pyproject.toml uv.lock ./
+RUN uv sync --frozen --no-dev --no-install-project
+
+COPY alembic.ini ./
+COPY alembic ./alembic
+COPY src ./src
+RUN uv sync --frozen --no-dev
+
+USER app
+
+EXPOSE 8000
+# Apply database migrations, then start the server.
+CMD ["sh", "-c", "alembic upgrade head && uvicorn resumepilot_api.main:app --host 0.0.0.0 --port 8000"]

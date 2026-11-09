@@ -3,6 +3,7 @@
 from functools import lru_cache
 
 from resumepilot_api.core.config import settings
+from resumepilot_api.ports.compiler import CompilerPort
 from resumepilot_api.ports.embedder import EmbedderPort
 from resumepilot_api.ports.llm import LLMPort
 
@@ -16,6 +17,33 @@ def get_embedder() -> EmbedderPort:
     from resumepilot_api.adapters.local_embedder import LocalEmbedder
 
     return LocalEmbedder()
+
+
+@lru_cache
+def get_compiler() -> CompilerPort | None:
+    """None means 'no LaTeX engine available': tailoring still works, without a PDF."""
+    provider = settings.compiler_provider
+    if provider == "fake":
+        from resumepilot_api.adapters.fake_compiler import FakeCompiler
+
+        return FakeCompiler()
+    if provider == "none":
+        return None
+    from resumepilot_api.adapters.pdflatex_compiler import PdflatexCompiler
+    from resumepilot_api.adapters.tectonic_compiler import TectonicCompiler
+
+    # auto prefers pdflatex (the engine resume templates are written for), then tectonic.
+    if provider in ("auto", "pdflatex"):
+        if binary := PdflatexCompiler.find(settings.pdflatex_path):
+            return PdflatexCompiler(binary)
+        if provider == "pdflatex":
+            raise RuntimeError("COMPILER_PROVIDER=pdflatex but pdflatex was not found")
+    if provider in ("auto", "tectonic"):
+        if binary := TectonicCompiler.find(settings.tectonic_path):
+            return TectonicCompiler(binary)
+        if provider == "tectonic":
+            raise RuntimeError("COMPILER_PROVIDER=tectonic but tectonic was not found")
+    return None
 
 
 @lru_cache

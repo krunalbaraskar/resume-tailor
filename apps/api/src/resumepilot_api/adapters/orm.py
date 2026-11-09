@@ -14,12 +14,13 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     String,
     Text,
     UniqueConstraint,
     func,
 )
-from sqlalchemy.dialects.postgresql import TSVECTOR, UUID
+from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 EMBEDDING_DIM = 384  # all-MiniLM-L6-v2 produces 384-dimensional vectors
@@ -98,6 +99,26 @@ class Message(Base):
     role: Mapped[str] = mapped_column(String(10))  # user | assistant
     content: Mapped[str] = mapped_column(Text)
     task_type: Mapped[str | None] = mapped_column(String(10))
+    created_at: Mapped[datetime] = _created_at()
+
+
+class Output(Base):
+    """One generated resume version: the LaTeX source, and the PDF if it compiled."""
+
+    __tablename__ = "outputs"
+    __table_args__ = (UniqueConstraint("session_id", "version"),)
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    session_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("sessions.id", ondelete="CASCADE"), index=True
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    version: Mapped[int] = mapped_column(Integer)  # 1, 2, 3... per session
+    tex: Mapped[str] = mapped_column(Text)
+    pdf: Mapped[bytes | None] = mapped_column(LargeBinary)  # None if no compiler / it failed
+    warnings: Mapped[list[str]] = mapped_column(JSONB, default=list)
     created_at: Mapped[datetime] = _created_at()
 
 

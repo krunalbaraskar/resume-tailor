@@ -1,3 +1,4 @@
+import json
 import re
 from collections.abc import AsyncIterator
 
@@ -17,8 +18,19 @@ class FakeLLM:
     async def complete(
         self, *, system: str, messages: list[LLMMessage], max_tokens: int, effort: str = "low"
     ) -> str:
+        if "Build a tailored one-page resume" in messages[-1]["content"]:
+            return self._tailor_json(messages[-1]["content"])
         last = messages[-1]["content"].lower()
         return "OFF_TOPIC" if any(w in last for w in _OFF_TOPIC_WORDS) else "ON_TOPIC"
+
+    @staticmethod
+    def _tailor_json(prompt: str) -> str:
+        """A valid resume JSON whose single bullet is the first line of the first evidence."""
+        match = re.search(r"<evidence>\s*\[E1\][^\n]*\n(.*?)\n", prompt, re.DOTALL)
+        bullet = " ".join((match.group(1) if match else "").split())[:150]
+        return json.dumps(
+            {"projects": [{"name": "Fake Project", "bullets": [bullet] if bullet else []}]}
+        )
 
     async def stream(
         self, *, system: str, messages: list[LLMMessage], max_tokens: int, effort: str = "medium"

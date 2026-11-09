@@ -1,7 +1,7 @@
 services:
   db: #this is a service
     image: pgvector/pgvector:pg16 #which image to pull for this service (environment)
-    container_name: resumepilot_db 
+    container_name: resumepilot_db
     environment:
       POSTGRES_USER: resumepilot
       POSTGRES_PASSWORD: resumepilot
@@ -10,7 +10,39 @@ services:
       - "5432:5432" #host:docker
     volumes:
       - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U resumepilot -d resumepilot"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  # The API with the LaTeX engine (pdflatex) inside. Off by default so `docker compose up -d` still
+  # starts only the database (for running the API locally). To run it in Docker:
+  #   docker compose --profile app up -d --build
+  api:
+    profiles: ["app"]
+    build:
+      context: ../apps/api
+      dockerfile: ../../deploy/Dockerfile.api
+    container_name: resumepilot_api
+    env_file:
+      - ../apps/api/.env # JWT_SECRET, GEMINI_API_KEY, ...
+    environment: # these win over .env: inside Docker the DB host is "db", not localhost
+      DATABASE_URL: postgresql+psycopg://resumepilot:resumepilot@db:5432/resumepilot
+      COMPILER_PROVIDER: pdflatex
+      STORAGE_DIR: /data/storage
+    ports:
+      - "8000:8000"
+    volumes:
+      - apidata:/data # uploaded files
+      - hfcache:/home/app/.cache/huggingface # embedding model, downloaded once
+    depends_on:
+      db:
+        condition: service_healthy
     restart: unless-stopped
 
 volumes:
   pgdata:
+  apidata:
+  hfcache:
