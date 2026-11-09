@@ -1,8 +1,9 @@
 """Request/response shapes. Pydantic validates incoming data and filters outgoing data."""
 
 import uuid
+from datetime import datetime
 
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, EmailStr, Field, computed_field
 
 
 class RegisterRequest(BaseModel):
@@ -20,3 +21,35 @@ class UserOut(BaseModel):
 class TokenOut(BaseModel):
     access_token: str
     token_type: str = "bearer"
+
+
+MAX_JD_CHARS = 20_000
+
+
+class SessionCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+
+
+class SessionUpdate(BaseModel):
+    """PATCH body: only fields the client actually sends are changed."""
+
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    jd_text: str | None = Field(default=None, max_length=MAX_JD_CHARS)
+
+
+class SessionOut(BaseModel):
+    id: uuid.UUID
+    name: str
+    jd_text: str | None
+    created_at: datetime
+
+    model_config = {"from_attributes": True}
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def jd_title(self) -> str | None:
+        """First non-empty line of the JD, for the dashboard list."""
+        for line in (self.jd_text or "").splitlines():
+            if line.strip():
+                return line.strip()[:120]
+        return None

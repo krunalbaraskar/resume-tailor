@@ -1,7 +1,7 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from resumepilot_api.http.routers import auth
+from resumepilot_api.http.routers import auth, sessions
 
 app = FastAPI(title="ResumePilot API")
 
@@ -15,6 +15,7 @@ app.add_middleware(
 )
 
 app.include_router(auth.router)
+app.include_router(sessions.router)
 
 
 @app.get("/health")
