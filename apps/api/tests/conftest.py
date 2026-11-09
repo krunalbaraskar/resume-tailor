@@ -12,7 +12,7 @@ from resumepilot_api.core.config import settings
 if sys.platform == "win32":
     asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
-from resumepilot_api.main import app  # noqa: E402
+from resumepilot_api.main import app
 
 TEST_EMAIL_PREFIX = "pytest-"
 TEST_EMAIL_DOMAIN = "@example.com"
