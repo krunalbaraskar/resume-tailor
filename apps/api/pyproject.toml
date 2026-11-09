@@ -21,6 +21,7 @@ dependencies = [
   "sentence-transformers>=6.2.0",
   "google-genai>=3.0.0",
   "torch",  # declared directly so [tool.uv.sources] below can pick the CPU build on Linux
+  "langgraph>=1.2.20",
 ]
 
 [dependency-groups]

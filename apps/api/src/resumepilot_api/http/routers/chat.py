@@ -3,6 +3,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 
 from resumepilot_api.adapters.orm import Message
+from resumepilot_api.agent.graph import stream_chat
 from resumepilot_api.core.providers import get_compiler, get_embedder, get_llm
 from resumepilot_api.http.dependencies import (
     CurrentUser,
@@ -12,7 +13,6 @@ from resumepilot_api.http.dependencies import (
 )
 from resumepilot_api.http.schemas import MessageIn, MessageOut
 from resumepilot_api.http.sse import SSE_HEADERS, to_sse
-from resumepilot_api.services.answering import stream_chat
 
 router = APIRouter(prefix="/messages", tags=["chat"])
 

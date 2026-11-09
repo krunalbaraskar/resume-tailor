@@ -20,6 +20,11 @@ class FakeLLM:
     ) -> str:
         if "Build a tailored one-page resume" in messages[-1]["content"]:
             return self._tailor_json(messages[-1]["content"])
+        if system.startswith("You route a message"):
+            # Pick the last-mentioned allowed task (deterministic, lets tests prove the LLM
+            # was consulted: rules alone would pick the FIRST match).
+            allowed = messages[-1]["content"].split("\n", 1)[0].removeprefix("Allowed: ")
+            return allowed.split(", ")[-2] if allowed.count(",") else allowed
         last = messages[-1]["content"].lower()
         return "OFF_TOPIC" if any(w in last for w in _OFF_TOPIC_WORDS) else "ON_TOPIC"
 

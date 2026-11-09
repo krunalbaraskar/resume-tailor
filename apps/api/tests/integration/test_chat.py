@@ -118,6 +118,21 @@ def test_gap_and_prep_need_a_jd_first(client, make_user):
         assert "Paste the job description first" in text_of(events)
 
 
+def test_a_message_matching_several_tasks_is_routed_by_the_model(client, make_user):
+    user = make_user()
+    sid = setup_session(client, user)  # no JD, so we just see which task was chosen
+    events = chat(client, user, sid, "What skills am I missing and what should I study?")
+    # Keyword rules alone would say "gap"; the (fake) model router picked "prep".
+    assert events[-1][1]["task_type"] == "prep"
+
+
+def test_graph_has_the_expected_shape():
+    from resumepilot_api.agent.graph import build_graph
+
+    graph = build_graph().get_graph()
+    assert {"guard", "route", "retrieve", "generate", "tailor", "canned"} <= set(graph.nodes)
+
+
 def test_gap_analysis_runs_once_a_jd_exists(client, make_user):
     user = make_user()
     sid = setup_session(client, user, jd="Backend Engineer\nNeed FastAPI, pgvector and Docker.")
