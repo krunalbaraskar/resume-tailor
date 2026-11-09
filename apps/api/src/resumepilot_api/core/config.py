@@ -29,8 +29,18 @@ class Settings(BaseSettings):
 
     # LLM (used from Week 2)
     anthropic_api_key: str = ""
-    anthropic_model: str = "claude-sonnet-4-5"
-    llm_provider: str = "auto"  # auto | anthropic | fake
+    anthropic_model: str = "claude-sonnet-5-5"
+    # auto = gemini if its key is set, else anthropic if its key is set, else fake
+    llm_provider: str = "auto"  # auto | gemini | anthropic | fake
+    gemini_api_key: str = ""
+    gemini_model: str = "gemini-3.6-flash"
+    gemini_thinking_level: str = "minimal"  # minimal | low | medium | high | "" (model default)
+    # If the model declines a request, let the API retry it on a fallback model.
+    anthropic_use_fallbacks: bool = True
+
+    # Scope guard
+    guard_llm_enabled: bool = True  # False = rule-based checks only (no classifier call)
+    guard_blocklist_extra: str = ""  # comma-separated extra regex patterns
 
 
 settings = Settings()

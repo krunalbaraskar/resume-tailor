@@ -11,6 +11,17 @@ class Section:
 
 
 @dataclass(frozen=True)
+class Evidence:
+    """A chunk retrieved for a question, with where it came from."""
+
+    chunk_id: str
+    content: str
+    filename: str
+    section_name: str | None = None
+    page_num: int | None = None
+
+
+@dataclass(frozen=True)
 class TextChunk:
     """One retrievable piece of text, ready to be embedded and stored in `chunks`."""
 

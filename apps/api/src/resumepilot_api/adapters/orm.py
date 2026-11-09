@@ -82,6 +82,25 @@ class UploadedFile(Base):
     created_at: Mapped[datetime] = _created_at()
 
 
+class Message(Base):
+    """Chat history. task_type: tailor | gap | prep | qa | refused."""
+
+    __tablename__ = "messages"
+    __table_args__ = (Index("ix_messages_session_created", "session_id", "created_at"),)
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    session_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("sessions.id", ondelete="CASCADE")
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    role: Mapped[str] = mapped_column(String(10))  # user | assistant
+    content: Mapped[str] = mapped_column(Text)
+    task_type: Mapped[str | None] = mapped_column(String(10))
+    created_at: Mapped[datetime] = _created_at()
+
+
 class Chunk(Base):
     __tablename__ = "chunks"
     __table_args__ = (

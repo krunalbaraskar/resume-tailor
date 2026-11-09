@@ -7,6 +7,10 @@ import uuid
 # Must be set before the app's settings are imported: fast fake embeddings, and a
 # throwaway folder for uploaded files so tests never touch real storage.
 os.environ["EMBEDDER_PROVIDER"] = "hash"
+os.environ["LLM_PROVIDER"] = "fake"  # tests must never call the real API
+os.environ["ANTHROPIC_API_KEY"] = ""
+os.environ["GEMINI_API_KEY"] = ""
+os.environ["GUARD_BLOCKLIST_EXTRA"] = ""
 os.environ["STORAGE_DIR"] = tempfile.mkdtemp(prefix="resumepilot-test-storage-")
 
 import pytest

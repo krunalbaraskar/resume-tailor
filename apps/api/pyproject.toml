@@ -19,6 +19,7 @@ dependencies = [
   "markdown-it-py",
   "anthropic",
   "sentence-transformers>=6.2.0",
+  "google-genai>=3.0.0",
 ]
 
 [dependency-groups]

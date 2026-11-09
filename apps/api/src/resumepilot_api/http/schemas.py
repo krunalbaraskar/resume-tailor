@@ -66,3 +66,21 @@ class FileOut(BaseModel):
     created_at: datetime
 
     model_config = {"from_attributes": True}
+
+
+MAX_MESSAGE_CHARS = 20_000  # hard transport limit; the guard enforces the real 4,000 limit
+
+
+class MessageIn(BaseModel):
+    session_id: uuid.UUID
+    content: str = Field(max_length=MAX_MESSAGE_CHARS)
+
+
+class MessageOut(BaseModel):
+    id: uuid.UUID
+    role: str  # user | assistant
+    content: str
+    task_type: str | None  # tailor | gap | prep | qa | refused
+    created_at: datetime
+
+    model_config = {"from_attributes": True}
