@@ -10,6 +10,7 @@ __pycache__/
 .env
 .env.*
 !.env.example
+!.env.local.example
 
 # Uploaded files and generated PDFs
 apps/api/storage/
@@ -18,6 +19,8 @@ apps/api/storage/
 # Node / Next.js
 node_modules/
 .next/
+*.tsbuildinfo
+next-env.d.ts
 
 # OS / editor
 .DS_Store
