@@ -21,6 +21,11 @@ class Settings(BaseSettings):
 
     # Storage for uploaded files
     storage_dir: str = "./storage"
+    max_file_bytes: int = 10 * 1024 * 1024  # 10 MB per file
+    max_session_bytes: int = 50 * 1024 * 1024  # 50 MB total per session
+
+    # Embeddings: "local" = sentence-transformers model, "hash" = fast fake for tests
+    embedder_provider: str = "local"
 
     # LLM (used from Week 2)
     anthropic_api_key: str = ""

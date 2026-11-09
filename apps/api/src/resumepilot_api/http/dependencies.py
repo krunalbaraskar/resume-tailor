@@ -34,10 +34,10 @@ async def current_user(
 CurrentUser = Annotated[User, Depends(current_user)]
 
 
-async def owned_session(
-    session_id: uuid.UUID, user: CurrentUser, db: DbDep
+async def get_owned_session(
+    db: AsyncSession, user: User, session_id: uuid.UUID
 ) -> ResumeSession:
-    """Load a session only if it belongs to the logged-in user.
+    """Load a session only if it belongs to `user`.
 
     Returns 404 (not 403) for someone else's session, so its existence isn't leaked.
     """
@@ -50,6 +50,13 @@ async def owned_session(
     if session is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Session not found")
     return session
+
+
+async def owned_session(
+    session_id: uuid.UUID, user: CurrentUser, db: DbDep
+) -> ResumeSession:
+    """Dependency form: session_id comes from the URL path or query string."""
+    return await get_owned_session(db, user, session_id)
 
 
 OwnedSession = Annotated[ResumeSession, Depends(owned_session)]

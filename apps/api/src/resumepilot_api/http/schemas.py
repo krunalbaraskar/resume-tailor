@@ -53,3 +53,16 @@ class SessionOut(BaseModel):
             if line.strip():
                 return line.strip()[:120]
         return None
+
+
+class FileOut(BaseModel):
+    id: uuid.UUID
+    session_id: uuid.UUID
+    filename: str
+    file_type: str
+    status: str  # pending | ready | failed
+    size_bytes: int
+    error: str | None  # why it failed, when status == "failed"
+    created_at: datetime
+
+    model_config = {"from_attributes": True}

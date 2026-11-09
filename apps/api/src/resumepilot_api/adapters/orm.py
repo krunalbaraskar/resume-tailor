@@ -77,6 +77,8 @@ class UploadedFile(Base):
     content_hash: Mapped[str] = mapped_column(String(64))  # SHA-256 hex
     file_type: Mapped[str] = mapped_column(String(10))  # tex | pdf | md | txt | docx
     status: Mapped[str] = mapped_column(String(10), default="pending")  # pending|ready|failed
+    size_bytes: Mapped[int] = mapped_column(Integer, server_default="0")
+    error: Mapped[str | None] = mapped_column(Text)  # why parsing failed, shown to the user
     created_at: Mapped[datetime] = _created_at()
 
 

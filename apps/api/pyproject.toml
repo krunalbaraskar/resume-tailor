@@ -18,10 +18,8 @@ dependencies = [
   "python-docx",
   "markdown-it-py",
   "anthropic",
+  "sentence-transformers>=6.2.0",
 ]
-
-# Heavy ML dependency (PyTorch). Installed later, in Week 1 step 6, when we need embeddings:
-#   python -m uv add sentence-transformers
 
 [dependency-groups]
 dev = ["pytest", "pytest-asyncio", "httpx", "ruff", "mypy"]

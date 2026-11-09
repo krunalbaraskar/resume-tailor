@@ -1,6 +1,13 @@
 import asyncio
+import os
 import sys
+import tempfile
 import uuid
+
+# Must be set before the app's settings are imported: fast fake embeddings, and a
+# throwaway folder for uploaded files so tests never touch real storage.
+os.environ["EMBEDDER_PROVIDER"] = "hash"
+os.environ["STORAGE_DIR"] = tempfile.mkdtemp(prefix="resumepilot-test-storage-")
 
 import pytest
 from fastapi.testclient import TestClient

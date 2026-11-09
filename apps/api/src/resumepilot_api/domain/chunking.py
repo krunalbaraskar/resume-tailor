@@ -40,11 +40,22 @@ def split_plain_sections(text: str, page_num: int | None = None) -> list[Section
         if content:
             sections.append(Section(name, content, page_num))
 
+    in_fence = False  # inside a ``` code block, "# comment" lines are code, not headings
     i = 0
     while i < len(lines):
         line = lines[i]
         heading: str | None = None
         skip = 1
+
+        if line.lstrip().startswith(("```", "~~~")):
+            in_fence = not in_fence
+            body.append(line)
+            i += 1
+            continue
+        if in_fence:
+            body.append(line)
+            i += 1
+            continue
 
         md = _MD_HEADING.match(line)
         nxt = lines[i + 1] if i + 1 < len(lines) else ""
