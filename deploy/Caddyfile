@@ -1,0 +1,21 @@
+# One public address for everything:
+#   /api/*  ->  the API (prefix removed)        everything else  ->  the web app
+#
+# SITE_ADDRESS decides how Caddy listens:
+#   ":80"            plain HTTP (local testing, or behind another proxy)
+#   "resume.example.com"   automatic HTTPS: Caddy gets and renews the certificate itself
+#                          (the domain must point at this server; ports 80 and 443 open)
+{$SITE_ADDRESS::80} {
+	handle_path /api/* {
+		# flush_interval -1 sends each chunk immediately, which the chat's live
+		# streaming needs. (No compression here: it would buffer the stream.)
+		reverse_proxy api:8000 {
+			flush_interval -1
+		}
+	}
+
+	handle {
+		encode gzip
+		reverse_proxy web:3000
+	}
+}

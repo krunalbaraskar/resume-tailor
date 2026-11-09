@@ -11,6 +11,7 @@ os.environ["LLM_PROVIDER"] = "fake"  # tests must never call the real API
 os.environ["ANTHROPIC_API_KEY"] = ""
 os.environ["GEMINI_API_KEY"] = ""
 os.environ["COMPILER_PROVIDER"] = "fake"  # tests must not need LaTeX installed
+os.environ["RATE_LIMIT_ENABLED"] = "false"  # only test_rate_limit.py turns it on
 os.environ["GUARD_BLOCKLIST_EXTRA"] = ""
 os.environ["STORAGE_DIR"] = tempfile.mkdtemp(prefix="resumepilot-test-storage-")
 

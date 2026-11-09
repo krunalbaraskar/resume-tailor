@@ -6,6 +6,7 @@ from fastapi import (
     BackgroundTasks,
     Form,
     HTTPException,
+    Request,
     Response,
     UploadFile,
     status,
@@ -14,6 +15,7 @@ from sqlalchemy import select
 
 from resumepilot_api.adapters.orm import UploadedFile
 from resumepilot_api.core.config import settings
+from resumepilot_api.core.ratelimit import limiter, user_key
 from resumepilot_api.http.dependencies import (
     CurrentUser,
     DbDep,
@@ -32,7 +34,9 @@ router = APIRouter(prefix="/files", tags=["files"])
 
 
 @router.post("", response_model=FileOut, status_code=status.HTTP_201_CREATED)
+@limiter.limit(settings.rate_limit_upload, key_func=user_key)
 async def upload_file(
+    request: Request,
     background: BackgroundTasks,
     user: CurrentUser,
     db: DbDep,

@@ -1,4 +1,7 @@
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+DEFAULT_JWT_SECRET = "change-me-in-production"
 
 
 class Settings(BaseSettings):
@@ -15,9 +18,23 @@ class Settings(BaseSettings):
         "postgresql+psycopg://resumepilot:resumepilot@localhost:5432/resumepilot"
     )
 
+    # "production" turns on strict startup checks (see the validator at the bottom).
+    environment: str = "development"
+
+    # Browser origins allowed to call the API (comma-separated). Not needed when the web app
+    # and the API share one address behind the reverse proxy.
+    cors_origins: str = "http://localhost:3000"
+
     # Auth
-    jwt_secret: str = "change-me-in-production"
+    jwt_secret: str = DEFAULT_JWT_SECRET
     jwt_expire_minutes: int = 10080  # 7 days
+
+    # Rate limits (per minute). Login/register per IP; chat and uploads per user.
+    rate_limit_enabled: bool = True
+    rate_limit_auth: str = "10/minute"
+    rate_limit_chat: str = "20/minute"
+    rate_limit_upload: str = "30/minute"
+    trust_proxy_headers: bool = False  # true only behind our own reverse proxy
 
     # Storage for uploaded files
     storage_dir: str = "./storage"
@@ -46,6 +63,18 @@ class Settings(BaseSettings):
     # Scope guard
     guard_llm_enabled: bool = True  # False = rule-based checks only (no classifier call)
     guard_blocklist_extra: str = ""  # comma-separated extra regex patterns
+
+    @model_validator(mode="after")
+    def _production_must_be_safe(self) -> "Settings":
+        """Refuse to start in production with a guessable token secret."""
+        if self.environment == "production" and (
+            self.jwt_secret == DEFAULT_JWT_SECRET or len(self.jwt_secret) < 32
+        ):
+            raise ValueError(
+                "JWT_SECRET must be a random string of at least 32 characters in production. "
+                'Generate one: python -c "import secrets; print(secrets.token_urlsafe(48))"'
+            )
+        return self
 
 
 settings = Settings()

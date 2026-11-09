@@ -1,0 +1,90 @@
+# Production stack on a single server:  Caddy (HTTPS) -> web + api -> Postgres.
+#
+#   cp .env.prod.example .env.prod      # then fill it in
+#   docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --build
+#
+# Only Caddy is reachable from outside (ports 80/443). The database and the API have no
+# published ports. Data lives in named volumes: pgdata (database), apidata (uploads).
+name: resumepilot-prod
+
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: resumepilot
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env.prod}
+      POSTGRES_DB: resumepilot
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U resumepilot -d resumepilot"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  api:
+    build:
+      context: ../apps/api
+      dockerfile: ../../deploy/Dockerfile.api
+    environment:
+      ENVIRONMENT: production # refuses to start with a weak JWT_SECRET
+      DATABASE_URL: postgresql+psycopg://resumepilot:${POSTGRES_PASSWORD}@db:5432/resumepilot
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env.prod (32+ random characters)}
+      TRUST_PROXY_HEADERS: "true" # Caddy tells us each visitor's real address
+      COMPILER_PROVIDER: pdflatex
+      STORAGE_DIR: /data/storage
+      LLM_PROVIDER: ${LLM_PROVIDER:-auto}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.6-flash}
+      GEMINI_THINKING_LEVEL: ${GEMINI_THINKING_LEVEL:-minimal}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      ANTHROPIC_MODEL: ${ANTHROPIC_MODEL:-claude-sonnet-5-5}
+    volumes:
+      - apidata:/data
+      - hfcache:/home/app/.cache/huggingface # embedding model, downloaded once
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8000/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  web:
+    build:
+      context: ../apps/web
+      dockerfile: ../../deploy/Dockerfile.web
+      args:
+        NEXT_PUBLIC_API_URL: /api # same address as the site, so no CORS
+    depends_on:
+      - api
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:-:80}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data # certificates: keep this volume or Caddy re-requests them
+      - caddy_config:/config
+    depends_on:
+      api:
+        condition: service_healthy
+      web:
+        condition: service_started
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  apidata:
+  hfcache:
+  caddy_data:
+  caddy_config:

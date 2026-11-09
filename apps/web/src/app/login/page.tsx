@@ -31,7 +31,10 @@ export default function LoginPage() {
   return (
     <main className="auth">
       <div className="auth-card">
-        <div className="logo-mark big" aria-hidden="true">R</div>
+        <div className="brand-row">
+          <div className="logo-mark big" aria-hidden="true">R</div>
+          <span className="brand-name">Resume Tailor</span>
+        </div>
         <h1>{mode === "login" ? "Welcome back" : "Create your account"}</h1>
         <p className="meta">
           Tailor your resume to a job description, using only what is in your own files.

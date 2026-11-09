@@ -1,4 +1,4 @@
-/* ResumePilot UI. Matches the reference job-page layout:
+/* Resume Tailor UI. Matches the reference job-page layout:
    left sidebar (180px) + thin top bar + one centred column (735px), white surfaces, hairline
    dividers, grey 6px-radius buttons, a green status banner, grey logo squares and a dark toast.
    Below 900px the sidebar becomes a horizontal strip. Light theme only, like the reference. */
@@ -120,7 +120,7 @@ label { font-weight: 500; font-size: 12.5px; }
   display: grid; place-items: center; font-weight: 800; font-size: 18px; text-decoration: none;
   margin: 4px 0 18px 8px;
 }
-.logo-mark.big { width: 44px; height: 44px; font-size: 24px; margin: 0 0 4px; }
+.logo-mark.big { width: 44px; height: 44px; font-size: 24px; margin: 0; }
 .logo-sq {
   width: 48px; height: 48px; border-radius: 6px; background: #d9d9d9; color: #666;
   display: grid; place-items: center; font-weight: 600; font-size: 14px; flex: none;
@@ -260,6 +260,8 @@ label { font-weight: 500; font-size: 12.5px; }
 /* ---------- login ---------- */
 .auth { min-height: 100vh; display: grid; place-items: center; padding: 24px 16px; }
 .auth-card { width: 100%; max-width: 380px; display: flex; flex-direction: column; gap: 12px; }
+.brand-row { display: flex; align-items: center; gap: 12px; margin-bottom: 4px; }
+.brand-name { font-weight: 700; font-size: 18px; letter-spacing: -0.01em; }
 .auth-card h1 { font-size: 24px; }
 .auth-card .meta { margin: 0 0 10px; }
 

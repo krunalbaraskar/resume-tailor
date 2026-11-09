@@ -1,4 +1,4 @@
-/** Everything the browser needs to talk to the ResumePilot API. */
+/** Everything the browser needs to talk to the Resume Tailor API. */
 
 import { parseSse } from "./sse";
 

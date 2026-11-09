@@ -6,7 +6,7 @@ import { ToastProvider } from "@/components/Toast";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "ResumePilot",
+  title: "Resume Tailor",
   description: "Tailor your resume to any job description, grounded in your own files.",
 };
 

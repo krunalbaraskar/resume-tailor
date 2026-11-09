@@ -1,14 +1,20 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from slowapi.errors import RateLimitExceeded
 
+from resumepilot_api.core.config import settings
+from resumepilot_api.core.ratelimit import limiter, rate_limit_handler
 from resumepilot_api.http.routers import auth, chat, files, outputs, sessions
 
-app = FastAPI(title="ResumePilot API")
+app = FastAPI(title="Resume Tailor API")
 
-# Lets the Next.js frontend (localhost:3000) call this API from the browser.
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, rate_limit_handler)  # type: ignore[arg-type]
+
+# Lets the Next.js frontend call this API from the browser (origins come from settings).
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000"],
+    allow_origins=[o.strip() for o in settings.cors_origins.split(",") if o.strip()],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

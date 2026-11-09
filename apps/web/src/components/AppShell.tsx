@@ -50,7 +50,7 @@ export default function AppShell({
   return (
     <div className="shell">
       <aside className="sidebar">
-        <Link href="/dashboard" className="logo-mark" aria-label="ResumePilot home">
+        <Link href="/dashboard" className="logo-mark" aria-label="Resume Tailor home">
           R
         </Link>
         <nav className="nav" aria-label="Main">
