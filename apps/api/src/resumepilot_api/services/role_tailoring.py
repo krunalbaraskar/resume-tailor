@@ -28,6 +28,7 @@ log = logging.getLogger(__name__)
 MAX_PLAN_TOKENS = 1400  # stays within the local adapter's 1500-token output reserve
 SMALL_MODEL_BUDGET = 40_000  # characters; below this, rank one entry per call
 MAX_ENTRIES_PER_RANK_CALL = 14
+BULLETS_PER_ENTRY = 2
 
 
 class RolePlanError(Exception):
@@ -145,13 +146,17 @@ def compose_resume(plan: RolePlan, inventory: TailoringInventory) -> Resume:
     groups = {}
     seen_skills = set()
     for key in plan.skill_ids:
-        group_id, label, value = skill_map[key]
+        _, label, value = skill_map[key]
         if normalized(value) in seen_skills:
             continue
         seen_skills.add(normalized(value))
-        if group_id not in groups:
-            groups[group_id] = SkillGroup(label=label, items=[])
-        groups[group_id].items.append(value)
+        # Groups are keyed by label, so two source groups both called "Additional
+        # technologies" (one from the resume, one from notes) print as one line.
+        group_key = normalized(label)
+        if group_key not in groups:
+            groups[group_key] = SkillGroup(label=label, items=[])
+        if len(groups[group_key].items) < 40:
+            groups[group_key].items.append(value)
     awards = {f"A{i}": item for i, item in enumerate(inventory.achievements, 1)}
     return Resume(
         header=inventory.header.model_copy(deep=True),
@@ -254,14 +259,14 @@ async def _complete(llm, system, payload, *, max_tokens=MAX_PLAN_TOKENS, schema=
         raise RolePlanError("The model returned invalid selection JSON.") from exc
 
 
-def _repair_ranking(ranked: list["RankedEntry"], batch: list[dict]) -> list["RankedEntry"]:
+def _repair_ranking(ranked: list["RankedEntry"], batch: list[dict], *, fill_skipped: bool = True) -> list["RankedEntry"]:
     """Keep every valid part of a ranking instead of discarding it for one slip.
 
     Ranking 10-15 entries in one call, a model occasionally cites a bullet id from the
     neighbouring entry or skips an entry. Foreign bullet ids are dropped (they can never move a
-    fact to another owner), duplicates are ignored, and a skipped entry scores 0 so it is
-    simply less likely to be chosen. Only a ranking that covers under half the entries is
-    rejected, because then the model clearly didn't do the task.
+    fact to another owner) and duplicates are ignored. Skipped entries are left out when
+    `fill_skipped` is False (the caller ranks them in a follow-up call) and otherwise score 0.
+    Only a ranking that covers under half the entries is rejected outright.
     """
     supplied = {entry["id"]: [fact["id"] for fact in entry["bullets"]] for entry in batch}
     kept: dict[str, RankedEntry] = {}
@@ -274,10 +279,10 @@ def _repair_ranking(ranked: list["RankedEntry"], batch: list[dict]) -> list["Ran
     if len(kept) * 2 < len(supplied):
         raise RolePlanError(f"Rank every supplied entry; only {len(kept)} of {len(supplied)} were ranked validly.")
     for entry_id, facts in supplied.items():
-        if entry_id not in kept:
+        if entry_id not in kept and fill_skipped:
             log.info("rank_repair entry=%s skipped by the model; scored 0", entry_id)
             kept[entry_id] = RankedEntry(entry_id=entry_id, bullet_ids=facts[:1], score=0)
-    return [kept[entry_id] for entry_id in supplied]
+    return [kept[entry_id] for entry_id in supplied if entry_id in kept]
 
 
 async def _rank_evidence(llm, catalog, requirements, job_focus, budget):
@@ -319,7 +324,9 @@ async def _rank_evidence(llm, catalog, requirements, job_focus, budget):
     reasons = {}
     requirement_map = {}
     calls = 0
-    for batch in batches:
+    queue = [(batch, False) for batch in batches]
+    while queue:
+        batch, follow_up = queue.pop(0)
         payload = {"job_focus": job_focus, "requirements": requirements, "entries": batch}
         schema = EvidenceRanking.model_json_schema()
         schema["properties"]["ranked"].update({"minItems": len(batch), "maxItems": len(batch)})
@@ -332,12 +339,19 @@ async def _rank_evidence(llm, catalog, requirements, job_focus, budget):
             try:
                 result = await _complete(llm, prompts.ROLE_RANK_SYSTEM, payload, schema=schema)
                 calls += 1
-                ranked = _repair_ranking(EvidenceRanking.model_validate(result).ranked, batch)
+                ranked = _repair_ranking(EvidenceRanking.model_validate(result).ranked, batch,
+                                         fill_skipped=follow_up or len(batch) == 1)
                 break
             except (ValidationError, RolePlanError) as exc:
                 if attempt:
                     raise RolePlanError("The model couldn't rank the documented evidence. No resume was saved.") from exc
                 payload["correction"] = str(exc)[:250]
+        skipped = {card["id"] for card in batch} - {item.entry_id for item in ranked}
+        if skipped:
+            # Entries the model forgot get their own call instead of a silent 0: the last
+            # upload (often the newest, most relevant project) is exactly what gets forgotten.
+            log.info("rank_follow_up entries=%s", sorted(skipped))
+            queue.append(([card for card in batch if card["id"] in skipped], True))
         for item in ranked:
             entry_id, ids, score = item.entry_id, item.bullet_ids, item.score
             facts = scores.setdefault(entry_id, {})
@@ -414,7 +428,14 @@ async def select_for_role(
 
     def choice(entry):
         rank = ranked[entry.id]
-        return EntryChoice(entry_id=entry.id, bullet_ids=rank.bullet_ids[:2],
+        ids = list(rank.bullet_ids[:BULLETS_PER_ENTRY])
+        if entry.section == "projects":
+            # A chosen project's other bullets describe the same relevant work, so when the
+            # model names only one, top up from the project's own facts (the measured page
+            # fit trims later if space runs out). Work entries keep the model's judgement:
+            # a job's generic bullets must not displace its one relevant result.
+            ids += [fact.id for fact in entry.bullets if fact.id not in ids][: BULLETS_PER_ENTRY - len(ids)]
+        return EntryChoice(entry_id=entry.id, bullet_ids=ids,
                            requirement_indices=rank.requirement_indices, reason=rank.reason)
 
     plan = RolePlan(requirements=priorities.requirements, experience=[choice(entry) for entry in experience],

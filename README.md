@@ -1,4 +1,4 @@
-# Resume Tailor
+﻿# Resume Tailor
 
 **An LLM pipeline that tailors your resume to a job, from your own files, and can't make things up about you.**
 
@@ -90,7 +90,7 @@ mode it is used only for prompts that fit; nothing is silently truncated.
 cd apps\api
 python -m uv run ruff check src tests scripts evals
 python -m uv run python evals/run_offline_evals.py   # no network
-python -m uv run pytest -q                            # 470 tests; needs the database up
+python -m uv run pytest -q                            # 474 tests; needs the database up
 cd ..\web; npm run typecheck; npm test
 ```
 

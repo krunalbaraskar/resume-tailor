@@ -223,6 +223,22 @@ def _header(resume: Resume) -> list[str]:
     return lines
 
 
+HEADING_TECH_CHARS = 95  # name + stack on one tabular row; longer runs off the page
+
+
+def heading_tech(tech: list[str], wanted: set[str], budget: int) -> list[str]:
+    """The stack shown next to a project name: JD-matched first, cut to fit one line.
+    A tabular row can't wrap, so a 14-item stack would run past the right margin."""
+    ordered = sorted(tech, key=lambda t: t.casefold() not in wanted)
+    shown, used = [], 0
+    for item in ordered:
+        if shown and used + len(item) + 2 > budget:
+            break
+        shown.append(item)
+        used += len(item) + 2
+    return shown
+
+
 def render_body(resume: Resume) -> str:
     out = _header(resume)
     pattern = _emphasis_pattern(resume.emphasis)
@@ -252,7 +268,8 @@ def render_body(resume: Resume) -> str:
             name = rf"\textbf{{{esc(p.name)}}}"
             if safe_url(p.url):
                 name = rf"\textbf{{\underline{{\href{{{safe_url(p.url)}}}{{{esc(p.name)}}}}}}}"
-            tech = f" $|$ \\emph{{{esc(', '.join(p.tech))}}}" if p.tech else ""
+            shown_tech = heading_tech(p.tech, wanted, budget=HEADING_TECH_CHARS - len(p.name))
+            tech = f" $|$ \\emph{{{esc(', '.join(shown_tech))}}}" if shown_tech else ""
             out += [r"    \resumeProjectHeading", f"        {{{name}{tech}}}{{{esc(p.year)}}}",
                     *_bullets(p.bullets, pattern)]
         out.append(r"\resumeSubHeadingListEnd")

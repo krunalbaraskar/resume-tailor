@@ -327,3 +327,24 @@ async def test_current_employment_comes_before_an_older_role_without_changing_it
     result = await select_for_role(BudgetedSelector(backend_plan()), source, JD, "Build a resume for this job")
     assert [entry.company for entry in result.resume.experience] == ["Current Systems", "Acme Labs"]
     assert result.resume.experience[0].dates == "May 2026 - Present"
+
+
+async def test_an_entry_the_model_forgets_gets_its_own_ranking_call_not_a_silent_zero(inventory):
+    from resumepilot_api.services.role_tailoring import _catalog, _rank_evidence
+
+    class Forgetful:
+        def __init__(self):
+            self.batches = []
+
+        async def complete(self, *, system, messages, **kwargs):
+            entries = json.loads(messages[-1]["content"])["entries"]
+            self.batches.append([e["id"] for e in entries])
+            shown = entries if len(entries) == 1 else entries[:-1]  # forgets the last entry of a batch
+            return json.dumps({"ranked": [{"entry_id": e["id"], "bullet_ids": [e["bullets"][0]["id"]], "score": 90}
+                                          for e in shown]})
+
+    llm = Forgetful()
+    ranked, calls = await _rank_evidence(llm, _catalog(inventory), ["Python APIs"], {"primary_role": "backend"}, None)
+    last = llm.batches[0][-1]
+    assert llm.batches[1] == [last] and calls == 2
+    assert ranked[last].score == 90  # ranked properly in the follow-up, not zeroed

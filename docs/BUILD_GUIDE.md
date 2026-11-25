@@ -1,4 +1,4 @@
-# Build guide: how this project is put together, phase by phase
+﻿# Build guide: how this project is put together, phase by phase
 
 This is a walkthrough you can follow to understand the whole codebase in the order it was
 built, run each part, and prove to yourself it works. Each phase lists **what** was built,
@@ -41,7 +41,7 @@ Tests (Postgres must be up; `docker compose up -d` in `deploy/` starts only the 
 cd apps\api
 python -m uv run ruff check src tests scripts evals
 python -m uv run python evals/run_offline_evals.py     # hallucination-check eval, no network
-python -m uv run pytest -q                              # 470 tests, ~40 s
+python -m uv run pytest -q                              # 474 tests, ~40 s
 cd ..\web; npm run typecheck; npm test
 ```
 

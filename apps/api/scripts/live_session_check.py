@@ -73,6 +73,8 @@ def main() -> None:
     parser.add_argument("--session-id", type=uuid.UUID, required=True)
     parser.add_argument("--jd-file", type=Path)
     parser.add_argument("--message", action="append", help="repeatable; defaults to a standard set")
+    parser.add_argument("--add-file", action="append", type=Path, default=[],
+                        help="upload an extra context file into the clone only (repeatable)")
     parser.add_argument("--llm", choices=["auto", "api", "local"])
     parser.add_argument("--pdf", type=Path, help="where to save the last tailored PDF")
     parser.add_argument("--keep", action="store_true", help="keep the cloned session for inspection")
@@ -86,6 +88,16 @@ def main() -> None:
     last_output = None
     try:
         with httpx.Client(base_url=args.base_url, timeout=900, headers=headers) as client:
+            for path in args.add_file:
+                upload = client.post("/files", data={"session_id": str(clone_id), "kind": "context"},
+                                     files={"file": (path.name, path.read_bytes())})
+                upload.raise_for_status()
+                for _ in range(120):  # parsing + embedding runs in the background
+                    files = client.get("/files", params={"session_id": str(clone_id)}).json()
+                    if all(f["status"] != "pending" for f in files):
+                        break
+                    time.sleep(1)
+                print(f"Added {path.name} to the clone")
             for message in args.message or DEFAULT_MESSAGES:
                 started = time.time()
                 body = {"session_id": str(clone_id), "content": message, **({"llm": args.llm} if args.llm else {})}

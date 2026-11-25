@@ -1,4 +1,4 @@
-# Projects
+﻿# Projects
 
 ## Resume Tailor
 Technology: Python, FastAPI, LangGraph, PostgreSQL, pgvector, Pydantic, Gemini API, Ollama, Next.js, React, TypeScript, Docker, GitHub Actions, LaTeX
@@ -15,4 +15,4 @@ repository (tests, evals and docs); keep them in sync if the numbers change.
 - Implemented hybrid retrieval combining pgvector cosine search and Postgres full-text search with Reciprocal Rank Fusion, sending the full corpus when it fits the context window
 - Wrote offline and live LLM evals (scope classification 30/30, grounded question answering with hallucination traps) and fed every live failure back into the regression dataset
 - Built a quota-aware model fallback chain across Gemini models and a local Ollama model with a circuit breaker, cutting resume build time from 137 s to 46 s under provider overload
-- Shipped with 470 backend tests, CI on GitHub Actions, Docker images with sandboxed LaTeX compilation, JWT auth, rate limiting and per-user data isolation
+- Shipped with 474 backend tests, CI on GitHub Actions, Docker images with sandboxed LaTeX compilation, JWT auth, rate limiting and per-user data isolation

@@ -1,4 +1,4 @@
-# Interview guide: presenting Resume Tailor for the Elip SWE internship
+﻿# Interview guide: presenting Resume Tailor for the Elip SWE internship
 
 Elip's job is "decide what is worth sending and say why in plain words": understand what a person
 wants, find fitting roles among millions of postings, rank them, and explain each match. Resume
@@ -31,7 +31,7 @@ Tailor solves the mirror image at small scale: given a person and one role, deci
 | Semantic search over changing data | Embeddings on ingest, an index per upload; full-context vs. retrieval decided per request | `services/ingestion.py`, `services/context.py` |
 | **Evaluate and improve LLM output quality** | Offline eval in CI (39 labelled cases), live eval (scope + grounded QA with trap strings), live session replays; failures flow back into the datasets | `apps/api/evals/`, `docs/evals/` |
 | "Say why in plain words" | Gap analysis quotes the evidence from the files for every requirement; answers cite sources; the build reports what was reworded and highlighted | `services/skill_gaps.py`, `services/grounded_answer.py` |
-| Ship backend features and keep them reliable | FastAPI + Postgres, 470 backend tests, CI, Docker images, health/readiness checks, quota-aware model fallback with a circuit breaker, structured decision logs | `.github/workflows/ci.yml`, `deploy/`, `adapters/gemini_llm.py` |
+| Ship backend features and keep them reliable | FastAPI + Postgres, 474 backend tests, CI, Docker images, health/readiness checks, quota-aware model fallback with a circuit breaker, structured decision logs | `.github/workflows/ci.yml`, `deploy/`, `adapters/gemini_llm.py` |
 | RAG pipelines / LLM evals (good to have) | Both, above | |
 | Docker or cloud deploys (good to have) | Docker Compose (dev and prod with Caddy HTTPS), sandboxed LaTeX in the image | `deploy/` |
 | Pick up tools quickly from docs | Gemini `response_json_schema`, Ollama JSON Schema `format`, LangGraph custom streams, pgvector, all adopted from their docs | |
@@ -169,7 +169,7 @@ Have a recorded run or screenshots ready in case the free tier is out of quota.
 
 | | |
 |---|---|
-| Backend tests | 470 (unit + integration on real Postgres), ~40 s |
+| Backend tests | 474 (unit + integration on real Postgres), ~40 s |
 | Frontend tests | 29 |
 | Offline hallucination eval | 20/20 caught, 0/19 false rejections (39 cases, runs in CI) |
 | Live scope eval | 30/30 (14/14 refusals, 16/16 routing) |

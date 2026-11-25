@@ -1,4 +1,4 @@
-# Architecture and design decisions
+﻿# Architecture and design decisions
 
 Resume Tailor takes a candidate's own files (resume, project notes) and one job description, and
 does four things: builds a tailored one-page resume PDF, analyses skill gaps, answers questions
@@ -88,7 +88,7 @@ engine. Tests must run with no API key and no LaTeX installed.
 a deterministic fake; MiniLM or hash embeddings; pdflatex, tectonic, fake). `core/providers.py`
 wires them from settings.
 
-**Why.** Provider changes touch one file. 470 backend tests run against fakes in ~40 s, and the
+**Why.** Provider changes touch one file. 474 backend tests run against fakes in ~40 s, and the
 same code path runs against Gemini in production. Optional capabilities (`supports_json_schema`,
 `input_char_budget`) are read with `getattr`, so a minimal fake stays minimal.
 
@@ -196,7 +196,13 @@ extraction (the earlier design) can't put the JD-relevant skill at the front of 
    ("helped" ↛ "led"), no scope widening ("unit tests" ↛ "unit and integration tests"),
    negations kept, at most a few new words. Failure → the original bullet is kept.
 3. **Emphasise** (code): skills that appear in both the candidate's inventory and the JD are
-   listed first and set in bold, in skills and bullets.
+   always listed (even if the model's skill pick dropped one), listed first, and set in bold, in
+   skills and bullets. A project's heading shows a one-line stack, JD-matched skills first.
+
+Ranking robustness: entries the model skips in a batch get a follow-up ranking call of their own
+(a skipped entry used to score 0, and the one skipped in a live run was the newest, most relevant
+project); a chosen project is topped up to two of its own bullets; work entries keep only what
+the model judged relevant.
 
 **Why.** The worst case of every stage is the untailored original wording, never an invented
 claim. The model does what it's good at (judging relevance, phrasing) and nothing it can't be

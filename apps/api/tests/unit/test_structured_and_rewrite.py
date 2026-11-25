@@ -139,3 +139,34 @@ def test_jd_skills_are_listed_first_and_bold_without_breaking_escaping():
     body = render_body(r)
     assert r"\textbf{Languages:} \textbf{C++}, \textbf{Python}, Java" in body
     assert r"Built a \textbf{C++} \& Python\_3 tool with \textbf{Python}" in body
+
+
+def test_a_long_project_stack_is_cut_to_one_heading_line_with_jd_skills_first():
+    stack = ["Python", "FastAPI", "LangGraph", "PostgreSQL", "pgvector", "Pydantic", "Gemini API", "Ollama",
+             "Next.js", "React", "TypeScript", "Docker", "GitHub Actions", "LaTeX"]
+    r = Resume(projects=[Project(name="Resume Tailor", tech=stack, bullets=["Built it"])], emphasis=["Docker"])
+    heading = next(line for line in render_body(r).splitlines() if "Resume Tailor" in line)
+    shown = heading.split(r"\emph{")[1].split("}")[0]
+    assert shown.startswith("Docker, Python") and "LaTeX" not in shown and len(shown) < 95
+
+
+def test_skill_groups_with_the_same_label_print_as_one_line():
+    from resumepilot_api.services.role_tailoring import RolePlan, compose_resume
+    from resumepilot_api.services.tailoring_inventory import TailoringInventory
+
+    inv = TailoringInventory(header=Resume().header, education=[], entries=[], achievements=[], documents=[],
+                             skills=[SkillGroup(label="Additional technologies", items=["FastAPI"]),
+                                     SkillGroup(label="Additional technologies", items=["Ollama"])])
+    plan = RolePlan(requirements=["x"], skill_ids=["S1.I1", "S2.I1"])
+    assert [(g.label, g.items) for g in compose_resume(plan, inv).skills] == [("Additional technologies", ["FastAPI", "Ollama"])]
+
+
+def test_a_jd_skill_the_candidate_documents_is_always_listed():
+    from resumepilot_api.services.answering import ensure_listed
+    from resumepilot_api.services.tailoring_inventory import TailoringInventory
+
+    inv = TailoringInventory(header=Resume().header, education=[], entries=[], achievements=[], documents=[],
+                             skills=[SkillGroup(label="Languages", items=["Python", "SQL"])])
+    resume = Resume(skills=[SkillGroup(label="Languages", items=["Python"])])
+    ensure_listed(resume, inv, ["Python", "SQL"])
+    assert [(g.label, g.items) for g in resume.skills] == [("Languages", ["SQL", "Python"])]

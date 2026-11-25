@@ -27,6 +27,7 @@ from resumepilot_api.domain.latex_render import (
     render_tex,
     split_preamble,
 )
+from resumepilot_api.domain.resume import SkillGroup
 from resumepilot_api.domain.saved_resume import SavedResumeError, output_resume
 from resumepilot_api.ports.compiler import CompileError, CompilerPort
 from resumepilot_api.ports.embedder import EmbedderPort
@@ -124,6 +125,24 @@ async def recent_history(db, user_id: uuid.UUID, session_id: uuid.UUID) -> list[
         )
     ).all()
     return [{"role": m.role, "content": m.content} for m in reversed(rows)]  # type: ignore[misc]
+
+
+def ensure_listed(resume, inventory, skills: list[str]) -> None:
+    """A documented skill the JD explicitly asks for is always in the Skills section, under
+    the same label it has in the candidate's files (the model's skill pick can drop one)."""
+    listed = {item.casefold() for group in resume.skills for item in group.items}
+    for skill in skills:
+        if skill.casefold() in listed:
+            continue
+        label = next((g.label for g in inventory.skills if skill.casefold() in {i.casefold() for i in g.items}),
+                     "Additional technologies")
+        group = next((g for g in resume.skills if g.label == label), None)
+        if group is None and len(resume.skills) < 10:
+            group = SkillGroup(label=label, items=[])
+            resume.skills.insert(0, group)
+        if group is not None and len(group.items) < 40:
+            group.items.insert(0, skill)
+            listed.add(skill.casefold())
 
 
 def jd_skill_matches(inventory, jd: str, limit: int = 12) -> list[str]:
@@ -320,6 +339,7 @@ async def tailor_events(
             rewrite = await rewrite_bullets(llm, role_selection.resume, role_selection.plan.requirements)
             resume = rewrite.resume
             resume.emphasis = jd_skill_matches(inventory, complete_jd)
+            ensure_listed(resume, inventory, resume.emphasis)
         else:
             resume = await generate_resume(
                 llm, jd, evidence, question, links, base_text, previous, target_pages, grounding_text=source_text
