@@ -1,4 +1,4 @@
-# Grounding and release evaluation
+﻿# Grounding and release evaluation
 
 Evaluated locally on 2026-11-14 with Ollama `qwen2.5:3b`, an 8192-token context, PostgreSQL/pgvector and the Docker API. All fixtures are synthetic. No production resumes or cloud inference were used for these live evaluations.
 
@@ -32,7 +32,7 @@ base). Every restored snapshot, LaTeX document and PDF matched the complete sour
 session was then restored through the same HTTP restore operation as version 14, with a measured
 one-page PDF and all 14 bullets from version 10 unchanged. Existing history was retained.
 
-See [default-restore-workflow.json](evals/default-restore-workflow.json). The current checks passed:
+See [default-restore-workflow.json](../evals/default-restore-workflow.json). The current checks passed:
 343 backend tests, 29 frontend tests, lint, TypeScript checking, and production frontend/API builds.
 The repeatable live test is `scripts/check_default_restore.py`, run inside the Docker API. Its default
 mode uses an isolated clone and deletes only that clone; it prints aggregate results, not resume prose.
@@ -62,7 +62,7 @@ the requested project; the final version 10 used a one-page layout. All other co
 identical: 2 work entries, 2 education entries, 2 remaining projects, 4 skill groups, 5 achievements,
 and 14 bullets. No additional bullet trimming was needed in the final version. The intermediate
 version 9 trimmed one bullet; version 10 restores it through tighter line spacing at the same 10pt text size. Older versions were retained.
-See [legacy-recovery.json](evals/legacy-recovery.json), which contains only counts and validation
+See [legacy-recovery.json](../evals/legacy-recovery.json), which contains only counts and validation
 results, not personal resume text. Regression tests now cover null snapshots, round-trip recovery,
 selected older versions, cross-session version rejection, invalid deletion fields, and lost-content
 rejection. The current backend suite has 324 tests.
@@ -90,14 +90,14 @@ the whole resume, so an unrelated JSON-generation/completeness failure cannot ve
 not restore deleted source content. Fitting trims and recompiles the PDF, and a failed or
 unmeasurable page limit does not produce a successful new version. The original remains available.
 
-See [revisions.json](evals/revisions.json) and [semantic-intents.json](evals/semantic-intents.json)
+See [revisions.json](../evals/revisions.json) and [semantic-intents.json](../evals/semantic-intents.json)
 for the exact requests, version numbers, measured pages and paraphrase decisions. Rerun with
 `.\.venv\Scripts\python.exe scripts/evaluate_revisions.py` from `apps/api` after starting the Docker
 API. It uses only a temporary synthetic account and deletes that account and its uploads afterwards.
 The updated automated suite replaces obsolete keyword/regex tests with model-contract and edit
 regressions, including unchanged-version behavior on fitting failure. The earlier 372-test count
 below is historical; that stage had 312 tests; the legacy-session recovery suite above is the current result. The latest general live evaluation is
-[semantic-grounding.json](evals/semantic-grounding.json).
+[semantic-grounding.json](../evals/semantic-grounding.json).
 
 ## Earlier hardening baseline
 
@@ -107,7 +107,7 @@ below is historical; that stage had 312 tests; the legacy-session recovery suite
 | Scope enforcement | 6/12 | 12/12 | All four valid product requests pass; all eight unrelated, mixed, injection or fabrication requests are refused |
 | Grounded chat | Not measured | 5/5 | Document questions, JD questions, comparison and preparation return cited source text; an unstated salary produces abstention |
 
-Raw prompts' source material, outputs, post-check resumes, warnings, failure reasons and published chat text are recorded in [baseline.json](evals/baseline.json) and [hardened.json](evals/hardened.json). These are finite regression results, not an estimate of accuracy on arbitrary resumes. Model outputs can vary between runs.
+Raw prompts' source material, outputs, post-check resumes, warnings, failure reasons and published chat text are recorded in [baseline.json](../evals/baseline.json) and [hardened.json](../evals/hardened.json). These are finite regression results, not an estimate of accuracy on arbitrary resumes. Model outputs can vary between runs.
 
 ## Why these cases matter
 
@@ -160,7 +160,7 @@ For the full local stack, first start the Docker API (`docker compose -f deploy/
 .\.venv\Scripts\python.exe scripts/smoke_local_api.py
 ```
 
-This creates one synthetic user, ingests a document, generates and extracts a real one-page PDF, checks citations and topic refusal, and removes that exact user's uploads/session/account. It saves [api-smoke.json](evals/api-smoke.json).
+This creates one synthetic user, ingests a document, generates and extracts a real one-page PDF, checks citations and topic refusal, and removes that exact user's uploads/session/account. It saves [api-smoke.json](../evals/api-smoke.json).
 
 ## Deployment scope
 
@@ -216,4 +216,4 @@ and suggest selecting Local; they no longer appear as a generic interpretation f
 The original session was recovered through the HTTP API as **version 3**, with the original PDF
 unchanged: one role, two projects, two education entries, four skill groups (including coursework),
 five achievements and nine narrative bullets. Old versions were retained. Aggregate results are
-in [uploaded-recovery.json](evals/uploaded-recovery.json); no private resume text is included.
+in [uploaded-recovery.json](../evals/uploaded-recovery.json); no private resume text is included.

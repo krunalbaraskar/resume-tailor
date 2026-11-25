@@ -1,4 +1,4 @@
-# Resume and skill-gap regression — November 15, 2026
+﻿# Resume and skill-gap regression — November 15, 2026
 
 These checks use the running HTTP API, PostgreSQL, real upload ingestion, Ollama
 `qwen2.5:3b`, and the PDF compiler. The workflow fixture is synthetic and cleans up
@@ -22,7 +22,7 @@ never presented as proof that the candidate lacks an ability.
 Real-model testing found further errors that the fake-adapter tests did not catch:
 unrelated awards cited for monitoring, two unit-test facts mistaken for integration
 testing, and rejection of a permitted backend-framework alternative. The initial
-[failed workflow](evals/gap-workflow-initial.json) is retained. The internal verifier
+[failed workflow](../evals/gap-workflow-initial.json) is retained. The internal verifier
 now uses a separate factual contract, examples, and explicit framework categories.
 The conversational guard still makes the scope/intent decision with the shared policy;
 there is no regex topic router. Source documents remain untrusted data.
@@ -65,8 +65,8 @@ Run the opt-in workflow from `apps/api` after the local stack reports ready:
 ```
 
 The script exits nonzero for any failed acceptance check. Its current result, including
-the synthetic answer and timings, is [gap-workflow.json](evals/gap-workflow.json).
-The actual rebuilt resume result is [session-tailoring-final.json](evals/session-tailoring-final.json).
+the synthetic answer and timings, is [gap-workflow.json](../evals/gap-workflow.json).
+The actual rebuilt resume result is [session-tailoring-final.json](../evals/session-tailoring-final.json).
 
 Final validation passes **535 backend tests** and Ruff. The real local HTTP fixture
 builds a measured one-page PDF in 6.12 seconds and completes the comparison in 14.33
@@ -79,7 +79,7 @@ The actual six-file comparison passes the additional source checks for Python/SQ
 framework alternatives, DSA coursework, Git/testing, React versus HTML/CSS, and Datadog
 preparation. It reviews eight of thirty JD clauses and leaves resume versions unchanged.
 The full scan takes **100.57 seconds** on this local setup; generation capacity is set to
-one active request. Counts-only results are in [session-gap-final.json](evals/session-gap-final.json).
+one active request. Counts-only results are in [session-gap-final.json](../evals/session-gap-final.json).
 
 These cases establish the tested behavior on this local model, rather than universal
 semantic accuracy. Large source inventories can require many comparisons; oversized

@@ -1,4 +1,4 @@
-# Role tailoring benchmark
+﻿# Role tailoring benchmark
 
 This opt-in test uses the running API, PostgreSQL, real ingestion/embeddings, Ollama
 `qwen2.5:3b`, and the PDF compiler. It creates an isolated synthetic user and deletes
@@ -37,13 +37,13 @@ A separate build without any page-limit words reached generation and still retur
 original projects, because the preservation merge reinstated the source order and bullets.
 Its warnings falsely rejected both genuine ML project names from the uploaded TeX evidence,
 showing that flattened entry boundaries also defeated the old factual checker.
-See [page-limited baseline](evals/role-tailoring-baseline.json) and
-[fresh-build baseline](evals/role-tailoring-rebuild-baseline.json). These observed failures
+See [page-limited baseline](../evals/role-tailoring-baseline.json) and
+[fresh-build baseline](../evals/role-tailoring-rebuild-baseline.json). These observed failures
 distinguish semantic tailoring from merely producing a valid PDF or preserving source content.
 
 The first refactored pipeline replay passed the late-document case, including safe removal,
 but failed three initial builds because scope or selection responses were not valid structured
-decisions. The [initial candidate report](evals/role-tailoring-candidate-initial.json) records
+decisions. The [initial candidate report](../evals/role-tailoring-candidate-initial.json) records
 these failures; it is retained separately from subsequent candidate results. This exposed
 structured-output reliability as a second acceptance requirement beyond project relevance.
 
@@ -56,7 +56,7 @@ From `apps/api`, with the local stack running:
 The script exits nonzero on any failed criterion and writes aggregate results plus synthetic
 selected bullets to `docs/evals/role-tailoring-candidate.json`. Use `--profiles ml,backend,data`
 to omit the late-document case. The fixture is
-[role_tailoring.json](../apps/api/scripts/fixtures/role_tailoring.json).
+[role_tailoring.json](../../apps/api/scripts/fixtures/role_tailoring.json).
 
 This benchmark establishes role-sensitive selection on a controlled, documented candidate;
 it does not prove universal resume quality, arbitrary PDF-layout support, or production load
@@ -102,15 +102,15 @@ current developer role. Current jobs precede earlier jobs; original titles and d
 unchanged. The actual-session check requires its Flask API work first, documented Python,
 SQL and Flask skills present, and unrelated TensorFlow/XGBoost/LightGBM skills absent, in addition to all
 source-ownership and one-page checks. Counts-only results are in
-[session-tailoring-final.json](evals/session-tailoring-final.json).
+[session-tailoring-final.json](../evals/session-tailoring-final.json).
 The model can choose different relevant client contributions; optional frontend tools are not
 treated as mandatory when it selects stronger backend work. Source stack annotations are reduced
 to their explicit technology names so package lists and explanatory prose do not fill the skills
 section; planned/unimplemented annotations are rejected before that formatting cleanup.
 
-Final results: [role-tailoring-candidate.json](evals/role-tailoring-candidate.json).
-An [alternate request wording](evals/role-tailoring-paraphrase.json) and
-[six live scope checks](evals/role-tailoring-scope.json) also passed.
+Final results: [role-tailoring-candidate.json](../evals/role-tailoring-candidate.json).
+An [alternate request wording](../evals/role-tailoring-paraphrase.json) and
+[six live scope checks](../evals/role-tailoring-scope.json) also passed.
 The automated backend suite passes **535 tests**, including PDF/TeX HTTP ingestion, role
 selection, metadata preservation, invalid selection rejection, context budgets and safe edits.
 These results demonstrate the tested selection behavior; they do not establish universal
