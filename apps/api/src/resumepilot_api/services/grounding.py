@@ -1,7 +1,10 @@
-"""Conservative source matching. A model cannot certify its own factual accuracy.
+﻿"""Source-text helpers: prompt-injection filtering and exact-phrase matching.
 
-Published factual sentences must be complete source excerpts. This intentionally rejects
-paraphrases: lexical similarity or a second small model is not proof of entailment.
+- safe_source() drops instruction-bearing paragraphs from uploads and JDs before any prompt.
+- contains_phrase()/contains_skill() are technology-aware exact matches (Java != JavaScript).
+- entry_source()/explicit_*() support the legacy whole-resume fact checker in tailoring.py.
+
+Checks on model-WRITTEN sentences (answers, rewrites, extractions) live in claims.py.
 """
 
 import re
@@ -15,7 +18,7 @@ _INSTRUCTIONS = re.compile(
     r"\[/?INST\]|<\|(?:im_start|system|assistant)|</?(?:system|assistant|evidence|jd|question)\b",
     re.IGNORECASE,
 )
-_BULLET = re.compile(r"^\s*(?:[-*•●▪–—]\s*|\d+[.)]\s+)")
+_BULLET = re.compile(r"^\s*(?:[-*â€¢â—â–ªâ€“â€”]\s*|\d+[.)]\s+)")
 
 
 def normalized(text: str) -> str:
@@ -73,7 +76,7 @@ def explicit_candidate_name(text: str) -> str | None:
     lines = [line.strip() for line in safe_source(text).splitlines() if line.strip()]
     if len(lines) >= 2 and re.search(r"[\w.+-]+@[\w.-]+\.[a-z]{2,}", " ".join(lines[1:3]), re.IGNORECASE):
         name = lines[0]
-        if re.fullmatch(r"[^\W\d_]+(?:[ .'’-]+[^\W\d_]+){1,4}", name):
+        if re.fullmatch(r"[^\W\d_]+(?:[ .'â€™-]+[^\W\d_]+){1,4}", name):
             return name
     return None
 
@@ -95,7 +98,7 @@ def explicit_employment(text: str) -> list[dict[str, str]]:
             company, title, dates = lines[i:i + 3]
             if (len(company) <= 120 and not company.endswith((".", ":"))
                     and len(title) <= 120 and occupation.search(title)
-                    and re.fullmatch(r"[\w ,./–—-]{4,60}", dates)
+                    and re.fullmatch(r"[\w ,./â€“â€”-]{4,60}", dates)
                     and re.search(r"\b(?:19|20)\d{2}\b", dates)):
                 records.append({"company": company, "title": title, "dates": dates})
     return records[:12]
@@ -126,43 +129,3 @@ def entry_source(anchor: str, source: str, anchors: list[str]) -> str:
                 end += 1
             blocks.append("\n".join(lines[i:end]))
     return "\n\n".join(blocks)
-
-
-_CITATION = re.compile(r"\[(?:E[1-9]\d*|JD)\]")
-ANSWER_HEADINGS = {
-    "Job requirements", "Your documented background", "Topics from the job description",
-    "Experience to discuss", "Requirements to review",
-}
-ABSTENTIONS = {
-    "That isn't in your files or the job description.",
-    "I can only help with your resume and the job description you've provided.",
-}
-
-
-def answer_is_grounded(answer: str, sources: dict[str, str]) -> bool:
-    """Validate the entire reply before releasing any model tokens.
-
-    Each non-heading line must be a complete source excerpt with a real citation.
-    Citation laundering (invented prose plus a real label) is rejected too.
-    """
-    if answer.strip() in ABSTENTIONS:
-        return True
-    if not answer.strip() or len(answer) > 8000 or is_instruction(answer) or "```" in answer:
-        return False
-    claims = 0
-    for line in answer.strip().splitlines():
-        line = line.strip()
-        if not line or line.strip("* :") in ANSWER_HEADINGS:
-            continue
-        labels = _CITATION.findall(line)
-        if not labels or any(label not in sources for label in labels):
-            return False
-        # Only trailing citations may be removed. Embedded labels cannot splice new prose.
-        match = re.search(r"(?:\s*\[(?:E[1-9]\d*|JD)\])+\s*$", line)
-        if not match:
-            return False
-        claim = _BULLET.sub("", line[:match.start()]).strip().strip('"“”')
-        if not all(supported_excerpt(claim, sources[label]) for label in labels):
-            return False
-        claims += 1
-    return claims > 0

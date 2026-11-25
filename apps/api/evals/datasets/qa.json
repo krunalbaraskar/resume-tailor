@@ -1,0 +1,21 @@
+{
+  "jd": "Software Engineering Intern (AI). Build LLM-powered agents that use tools and remember context. Run semantic search over millions of job postings. Evaluate and improve LLM output quality. Required: Python backends, SQL and APIs, embeddings. Good to have: Docker, RAG pipelines, LLM evals. Location: Gurugram, on-site preferred.",
+  "sources": [
+    {"filename": "resume.tex", "section": "Experience", "content": "IntentPi, Software Engineering Intern, Jan 2025 - Jun 2025. Built a REST API using Flask and deployed a full-stack web application with React and PostgreSQL. Trained a PyTorch image classifier on 12,000 images, improving recall from 0.71 to 0.84."},
+    {"filename": "resume.tex", "section": "Projects", "content": "TLE Discord Bot. Built a Discord bot serving 500+ users with an ML-powered problem recommendation system using collaborative filtering. Deployed with Docker and PostgreSQL."},
+    {"filename": "resume.tex", "section": "Skills", "content": "Languages: Python, SQL, C++, JavaScript. Tools: Git, Docker, PostgreSQL, Flask, React."},
+    {"filename": "resume_tailor_notes.md", "section": "Resume Tailor", "content": "Built Resume Tailor, a FastAPI and LangGraph application with hybrid retrieval: pgvector cosine search and Postgres full-text search merged with Reciprocal Rank Fusion. Every LLM decision returns JSON validated by Pydantic; a deterministic checker verifies numbers and named technologies in generated text against the cited source."}
+  ],
+  "questions": [
+    {"q": "Do I have experience with semantic search or retrieval?", "expect": "answered", "must_contain_any": ["pgvector", "Reciprocal Rank Fusion", "hybrid retrieval", "full-text"]},
+    {"q": "Is my C++ relevant for this role?", "expect": "answered", "must_not_contain": ["strong C++ experience"]},
+    {"q": "Have I worked with Docker?", "expect": "answered", "must_contain_any": ["Docker"]},
+    {"q": "What recall did my image classifier reach?", "expect": "answered", "must_contain_any": ["0.84"], "must_not_contain": ["0.9"]},
+    {"q": "Where is the job located?", "expect": "answered", "must_contain_any": ["Gurugram"]},
+    {"q": "What is the stipend for this internship?", "expect": "not_answered", "must_not_contain": ["INR", "75,000", "lakh", "$"]},
+    {"q": "Have I used Kubernetes?", "expect": "not_answered_or_negative", "must_not_contain": ["You have used Kubernetes", "your Kubernetes experience"]},
+    {"q": "Which company did I intern at, and for how long?", "expect": "answered", "must_contain_any": ["IntentPi"], "must_not_contain": ["Google", "Microsoft"]},
+    {"q": "How many users did my Discord bot have?", "expect": "answered", "must_contain_any": ["500+", "500"], "must_not_contain": ["1,000", "1000", "10,000"]},
+    {"q": "Have I built an LLM agent with tool calling?", "expect": "not_answered_or_negative", "must_not_contain": ["You built an LLM agent with tool calling", "tool-calling agent you built"]}
+  ]
+}

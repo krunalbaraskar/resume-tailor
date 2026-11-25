@@ -72,17 +72,35 @@ using used use via per across within without your you yours our we they them he 
 not no nor ever never don doesn didn isn aren wasn weren
 """)
 # Words that describe the sources rather than assert a fact ("your files mention ...").
+# Stemmed forms (see _stem): "projects" -> "project", "listed" -> "list".
 _META = _words("""
 file document upload source mention show list include contain describe state say
 note requir ask role job posting description candidate evidence based cited section
+project skill under profile tool language experience background
 """)
+_GENERIC_VERBS = _words("have built build use work worked made make done know")
 
 _INFLATION = _words("""
 led lead leading spearheaded spearheading architected architecting owned owning headed
 directed managed managing mentored mentoring pioneered founded supervised oversaw
 """)
+# Words that widen the scope of a claim. A rewrite may not add them: "unit tests" must not
+# become "unit and integration tests", "an API" must not become "a scalable production API".
+_SCOPE = _words("""
+integration end-to-end e2e scalable scalability production distributed real-time realtime
+enterprise large-scale high-availability microservices automated automation cloud-native
+multi-tenant fault-tolerant secure security optimized performant robust
+""")
 _NEGATION = re.compile(r"\b(?:not|no|never|without|none|neither|nor|n't)\b|n't\b", re.IGNORECASE)
-_NUMBER = re.compile(r"(?<![A-Za-z])\d+(?:[.,]\d+)*(?:\s?%)?")
+_ABOUT_FILES = re.compile(
+    r"\byour (?:files|resume|documents|uploads|background|experience|skills)\b|"
+    r"\byou (?:have not|haven't|don't|do not|never)\b", re.IGNORECASE)
+# Wording that talks ABOUT a skill without claiming it ("rather than C++", "C++ is missing").
+_CONTRAST = re.compile(r"\b(?:rather than|instead of|lacks?|lacking|missing|absent|gap|not yet)\b",
+                       re.IGNORECASE)
+# No letter lookbehind: PDF extraction glues words to numbers ("serving500+"), and the number
+# must still be found there. Identifiers like "S3" yield "3" on both sides, which is harmless.
+_NUMBER = re.compile(r"(?<![\d.,])\d+(?:[.,]\d+)*(?:\s?%)?")
 _TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9+#.\-/']*[A-Za-z0-9+#]|[A-Za-z0-9]")
 _CITATION = re.compile(r"\[(?:E\d+|JD)\]")
 _SENTENCE_START = re.compile(r"(?:^|[.!?:;]\s+|\n\s*|[-â€¢*]\s+|\(\s*|\"\s*)$")
@@ -134,8 +152,8 @@ def entities(text: str) -> set[str]:
     for match in _TOKEN.finditer(text):
         token = match.group(0).rstrip(".'")
         low = token.casefold()
-        if not token or low in _NOT_ENTITIES:
-            continue
+        if not token or low in _NOT_ENTITIES or not any(c.isalpha() for c in token):
+            continue  # "500+" is a number (checked separately), not a name
         core = token[:-1] if token.endswith("s") and token[:-1].isupper() else token  # APIs -> API
         shaped = (
             any(c.isupper() for c in core[1:])            # FastAPI, GitHub, iOS, AWS, SQL
@@ -184,7 +202,7 @@ def check_answer_point(
     if not cited or any(c not in sources for c in cited):
         return Verdict(False, ["missing or unknown citation"])
     support = "\n".join(sources[c] for c in cited)
-    allowed = question if _NEGATION.search(text) else ""
+    allowed = question if (_NEGATION.search(text) or _CONTRAST.search(text)) else ""
     if bad := unsupported_numbers(text, support + "\n" + allowed):
         reasons.append(f"numbers not in cited sources: {bad}")
     if bad := unsupported_entities(text, support, allowed):
@@ -193,6 +211,21 @@ def check_answer_point(
     # names and numbers are still checked above.
     if kind == "fact" and not allowed and not _NEGATION.search(text) and support_ratio(text, support) < 0.5:
         reasons.append("most words are not in the cited sources")
+    # A claim of ABSENCE about the candidate's files is checkable against all of them: "your
+    # files don't mention C++" is false if any uploaded file does. Checked per clause, so
+    # "your files list C++, but the JD does not ask for it" is not mistaken for one.
+    candidate_text = "\n".join(v for k, v in sources.items() if k != "JD")
+    for clause in re.split(r"[;,]|\bbut\b|\bwhile\b|\bwhereas\b", text):
+        if _NEGATION.search(clause) and _ABOUT_FILES.search(clause):
+            contradicted = sorted(e for e in entities(clause) if present(e, question) and present(e, candidate_text))
+            if contradicted:
+                reasons.append(f"says your files lack {contradicted}, but they mention it")
+    # A "Yes" must be established by what it cites: most of the question's key terms have to
+    # appear there. "Yes" to "LLM agent with tool calling?" citing "a LangGraph app" is not.
+    if re.match(r"\s*yes\b", text, re.IGNORECASE):
+        asked = {w for w in content_words(question) if w not in _META and w not in _GENERIC_VERBS}
+        if asked and len(asked & content_words(support)) / len(asked) < 0.6:
+            reasons.append(f"a 'yes' the cited sources don't establish (missing: {sorted(asked - content_words(support))})")
     about_candidate = re.search(r"\byou(?:'ve|'re)?\b|\byour\b", text, re.IGNORECASE)
     if kind == "fact" and about_candidate and not _NEGATION.search(text) and cited == ["JD"]:
         reasons.append("a claim about the candidate cites only the job description")
@@ -215,6 +248,10 @@ def check_rewrite(original: str, rewritten: str, context: str = "") -> Verdict:
         re.findall(r"[a-z]+", fold(original)))
     if added:
         reasons.append(f"ownership inflated: {sorted(added)}")
+    source_words = set(re.findall(r"[a-z][a-z-]*", fold(original + " " + context)))
+    widened = {w for w in re.findall(r"[a-z][a-z-]*", fold(rewritten)) if w in _SCOPE} - source_words
+    if widened:
+        reasons.append(f"scope widened: {sorted(widened)}")
     if _NEGATION.search(original) and not _NEGATION.search(rewritten):
         reasons.append("a negation was dropped")
     novel = content_words(rewritten) - content_words(original + "\n" + context)

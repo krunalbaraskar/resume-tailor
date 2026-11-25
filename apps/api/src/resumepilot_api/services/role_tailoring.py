@@ -254,6 +254,32 @@ async def _complete(llm, system, payload, *, max_tokens=MAX_PLAN_TOKENS, schema=
         raise RolePlanError("The model returned invalid selection JSON.") from exc
 
 
+def _repair_ranking(ranked: list["RankedEntry"], batch: list[dict]) -> list["RankedEntry"]:
+    """Keep every valid part of a ranking instead of discarding it for one slip.
+
+    Ranking 10-15 entries in one call, a model occasionally cites a bullet id from the
+    neighbouring entry or skips an entry. Foreign bullet ids are dropped (they can never move a
+    fact to another owner), duplicates are ignored, and a skipped entry scores 0 so it is
+    simply less likely to be chosen. Only a ranking that covers under half the entries is
+    rejected, because then the model clearly didn't do the task.
+    """
+    supplied = {entry["id"]: [fact["id"] for fact in entry["bullets"]] for entry in batch}
+    kept: dict[str, RankedEntry] = {}
+    for item in ranked:
+        if item.entry_id not in supplied or item.entry_id in kept:
+            continue
+        ids = [key for key in dict.fromkeys(item.bullet_ids) if key in supplied[item.entry_id]]
+        if ids:
+            kept[item.entry_id] = item.model_copy(update={"bullet_ids": ids[:3], "requirement_indices": []})
+    if len(kept) * 2 < len(supplied):
+        raise RolePlanError(f"Rank every supplied entry; only {len(kept)} of {len(supplied)} were ranked validly.")
+    for entry_id, facts in supplied.items():
+        if entry_id not in kept:
+            log.info("rank_repair entry=%s skipped by the model; scored 0", entry_id)
+            kept[entry_id] = RankedEntry(entry_id=entry_id, bullet_ids=facts[:1], score=0)
+    return [kept[entry_id] for entry_id in supplied]
+
+
 async def _rank_evidence(llm, catalog, requirements, job_focus, budget):
     """Score all source cards in bounded batches before making the global choice.
 
@@ -306,17 +332,7 @@ async def _rank_evidence(llm, catalog, requirements, job_focus, budget):
             try:
                 result = await _complete(llm, prompts.ROLE_RANK_SYSTEM, payload, schema=schema)
                 calls += 1
-                ranked = EvidenceRanking.model_validate(result).ranked
-                supplied = {entry["id"]: {fact["id"] for fact in entry["bullets"]} for entry in batch}
-                _unique([item.entry_id for item in ranked], "ranked entries")
-                if {item.entry_id for item in ranked} != set(supplied):
-                    raise RolePlanError("Rank every supplied entry exactly once.")
-                for item in ranked:
-                    _unique(item.bullet_ids, "ranked bullets")
-                    if set(item.bullet_ids) - supplied[item.entry_id]:
-                        raise RolePlanError("Rank only the bullet IDs belonging to each supplied entry.")
-                    if any(index > len(requirements) for index in item.requirement_indices):
-                        raise RolePlanError("Use requirement indices from the supplied list only.")
+                ranked = _repair_ranking(EvidenceRanking.model_validate(result).ranked, batch)
                 break
             except (ValidationError, RolePlanError) as exc:
                 if attempt:

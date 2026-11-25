@@ -12,6 +12,12 @@ from resumepilot_api.core.providers import api_provider_name, get_local_llm
 from resumepilot_api.core.ratelimit import limiter, rate_limit_handler
 from resumepilot_api.http.routers import auth, chat, files, llm, outputs, sessions
 
+# Our own INFO logs (scope decisions, context mode, rejected claims, rewrite reverts) are the
+# operational record of what the LLM pipeline did; uvicorn only configures its own loggers.
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+for noisy in ("httpx", "httpcore", "google_genai", "sentence_transformers"):
+    logging.getLogger(noisy).setLevel(logging.WARNING)
+
 app = FastAPI(title="Resume Tailor API")
 
 app.state.limiter = limiter

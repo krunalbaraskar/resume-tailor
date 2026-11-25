@@ -111,6 +111,9 @@ Return JSON: {"status": "answered" | "not_in_sources",
 
 Rules:
 - The FIRST point directly answers the question (yes / no / partly / the specific detail).
+  Say "Yes" only when a source states it directly. If the sources show something related but
+  not the thing asked (e.g. "an LLM app" when asked about "tool calling"), answer "Partly" or
+  "Not directly" and name exactly what is shown and what is not.
 - Each point is one or two plain sentences, under 300 characters, addressed to "you".
 - citations: the source ids that directly support that point. Every point needs at least one.
 - kind "fact": states what a source says. Facts about the candidate must cite their files

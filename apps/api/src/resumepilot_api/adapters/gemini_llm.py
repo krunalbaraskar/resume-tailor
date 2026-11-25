@@ -65,10 +65,17 @@ class GeminiLLM:
         self._retry_delays = retry_delays
         # model -> (monotonic time its daily quota resets, the error to repeat until then)
         self._quota_blocked: dict[str, tuple[float, LLMQuotaError]] = {}
+        # Models that reject the configured thinking level (newer Flash models drop "minimal").
+        self._no_thinking: set[str] = set()
+        # Circuit breaker: a model that stayed overloaded through every retry is skipped for a
+        # while, so each later call goes straight to the next model instead of waiting ~20 s.
+        self._busy_until: dict[str, float] = {}
 
     # --- errors ---------------------------------------------------------------------------
 
     def _check_quota_block(self, model: str) -> None:
+        if self._busy_until.get(model, 0) > time.monotonic() and model != self._models[-1]:
+            raise LLMBusyError(f"{model} skipped: overloaded recently")
         blocked = self._quota_blocked.get(model)
         if blocked is None:
             return
@@ -81,12 +88,17 @@ class GeminiLLM:
     def _classify(self, exc: errors.APIError, model: str) -> LLMError:
         text = str(exc)
         code = getattr(exc, "code", None)
-        if code == 429 and re.search(r"PerDay|per day", text, re.IGNORECASE):
+        per_minute = re.search(r"PerMinute|per minute", text, re.IGNORECASE)
+        if code == 429 and not per_minute and re.search(r"PerDay|per day|quota", text, re.IGNORECASE):
+            # A used-up daily (or zero) allowance: waiting seconds won't help, so block the
+            # model until Google's reset hint (or an hour) and move to the next one at once.
             retry_after = _retry_seconds(text)
             error = LLMQuotaError(_quota_message(text, model, retry_after), retry_after)
-            wait = min(retry_after or MAX_BLOCK_SECONDS, MAX_BLOCK_SECONDS)
+            wait = min(retry_after or 3600, MAX_BLOCK_SECONDS)
             self._quota_blocked[model] = (time.monotonic() + wait, error)
             return error
+        if code == 404:  # retired or not offered to this key: skip it, like an outage
+            return LLMBusyError(text, user_message=f"The model {model} isn't available for this API key.")
         if code in TRANSIENT_CODES:
             return LLMBusyError(text)
         return LLMError(text)
@@ -99,8 +111,17 @@ class GeminiLLM:
 
     # --- building requests ----------------------------------------------------------------
 
+    def _adapt(self, exc: errors.APIError, model: str) -> bool:
+        """Learn from a 400 that names a setting this model doesn't support. True = retry."""
+        if getattr(exc, "code", None) == 400 and "thinking level" in str(exc).lower() and model not in self._no_thinking:
+            log.warning("Gemini %s rejects thinking level %s; using its default", model, self._thinking_level)
+            self._no_thinking.add(model)
+            return True
+        return False
+
     def _config(
-        self, system: str, max_tokens: int, json_mode: bool = False, json_schema: dict | None = None
+        self, system: str, max_tokens: int, json_mode: bool = False, json_schema: dict | None = None,
+        model: str = "",
     ) -> types.GenerateContentConfig:
         kwargs: dict[str, Any] = {"system_instruction": system, "max_output_tokens": max_tokens}
         if json_mode or json_schema is not None:
@@ -110,7 +131,7 @@ class GeminiLLM:
             # same gap analysis or ranking every time, so sampling is turned off.
             kwargs["response_json_schema"] = json_schema
             kwargs["temperature"] = 0.0
-        if self._thinking_level:
+        if self._thinking_level and model not in self._no_thinking:
             kwargs["thinking_config"] = types.ThinkingConfig(
                 thinking_level=types.ThinkingLevel(self._thinking_level)
             )
@@ -142,26 +163,33 @@ class GeminiLLM:
         json_mode: bool = False, json_schema: dict | None = None,
     ) -> str:
         self._check_quota_block(model)
-        for attempt in range(len(self._retry_delays) + 1):
+        attempt = 0
+        while True:
             try:
                 response = await self._client.aio.models.generate_content(
                     model=model,
                     contents=self._contents(messages),
-                    config=self._config(system, max_tokens, json_mode, json_schema),
+                    config=self._config(system, max_tokens, json_mode, json_schema, model),
                 )
                 break
             except errors.APIError as exc:
+                if self._adapt(exc, model):
+                    continue
                 if json_schema is not None and getattr(exc, "code", None) == 400:
                     # A schema feature this model doesn't accept: fall back to plain JSON mode.
                     # The caller still validates the reply against the same Pydantic model.
-                    log.warning("Gemini rejected the response schema (%s); retrying in JSON mode", model)
+                    log.warning("Gemini rejected the response schema (%s): %s; retrying in JSON mode", model, str(exc)[:200])
                     return await self._complete_with(model, system, messages, max_tokens, True, None)
                 error = self._classify(exc, model)
-                if isinstance(error, LLMBusyError) and attempt < len(self._retry_delays):
+                if getattr(exc, "code", None) in TRANSIENT_CODES and isinstance(error, LLMBusyError) \
+                        and attempt < len(self._retry_delays):
                     delay = self._wait_before_retry(exc, attempt)
+                    attempt += 1
                     log.warning("Gemini busy (%s, %s); retrying in %.0fs", getattr(exc, "code", "?"), model, delay)
                     await asyncio.sleep(delay)
                     continue
+                if getattr(exc, "code", None) in TRANSIENT_CODES:
+                    self._busy_until[model] = time.monotonic() + BUSY_COOLDOWN_SECONDS
                 raise error from exc
         self._check_refusal(response)
         used_model.set(f"Gemini · {model}")
@@ -178,7 +206,7 @@ class GeminiLLM:
                 chunks = await self._client.aio.models.generate_content_stream(
                     model=model,
                     contents=self._contents(messages),
-                    config=self._config(system, max_tokens),
+                    config=self._config(system, max_tokens, model=model),
                 )
                 async for chunk in chunks:
                     self._check_refusal(chunk)
@@ -188,8 +216,11 @@ class GeminiLLM:
                         yield chunk.text
                 return
             except errors.APIError as exc:
+                if not started and self._adapt(exc, model):
+                    continue
                 error = self._classify(exc, model)
-                if not started and isinstance(error, LLMBusyError) and attempt < len(self._retry_delays):
+                if (not started and getattr(exc, "code", None) in TRANSIENT_CODES
+                        and isinstance(error, LLMBusyError) and attempt < len(self._retry_delays)):
                     delay = self._wait_before_retry(exc, attempt)
                     attempt += 1
                     log.warning("Gemini busy (%s, %s); retrying in %.0fs", getattr(exc, "code", "?"), model, delay)
@@ -242,6 +273,7 @@ class GeminiLLM:
 # --- helpers for reading Google's error text ------------------------------------------------
 
 MAX_HINT_WAIT = 30.0  # never wait longer than this on a "retry in N seconds" hint
+BUSY_COOLDOWN_SECONDS = 300.0  # how long an overloaded model is skipped when others exist
 MAX_BLOCK_SECONDS = 24 * 3600
 
 

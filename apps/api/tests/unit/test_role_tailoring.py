@@ -246,8 +246,7 @@ async def test_job_description_that_leaves_no_evidence_room_fails_before_any_mod
     assert llm.calls == []
 
 
-@pytest.mark.parametrize("malformation", ["non_object", "duplicate_entry"])
-async def test_malformed_ranking_is_rejected_without_uncaught_parser_errors(inventory, malformation):
+def malformed(malformation):
     class MalformedRanking(BudgetedSelector):
         async def complete(self, *, system, **kwargs):
             value = await super().complete(system=system, **kwargs)
@@ -256,9 +255,18 @@ async def test_malformed_ranking_is_rejected_without_uncaught_parser_errors(inve
                 data["ranked"].append("not an object" if malformation == "non_object" else data["ranked"][0])
                 return json.dumps(data)
             return value
+    return MalformedRanking(backend_plan())
 
+
+async def test_malformed_ranking_is_rejected_without_uncaught_parser_errors(inventory):
     with pytest.raises(RolePlanError):
-        await select_for_role(MalformedRanking(backend_plan()), inventory, JD, "Build a resume for this job")
+        await select_for_role(malformed("non_object"), inventory, JD, "Build a resume for this job")
+
+
+async def test_a_duplicated_ranking_entry_is_ignored_not_fatal(inventory):
+    result = await select_for_role(malformed("duplicate_entry"), inventory, JD, "Build a resume for this job")
+    names = [p.name for p in result.resume.projects] + [e.company for e in result.resume.experience]
+    assert len(names) == len(set(names))  # the duplicate never produces a repeated entry
 
 
 async def test_hierarchical_ranking_visits_all_facts_and_keeps_late_best_projects_within_budget(inventory):

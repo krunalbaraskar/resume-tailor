@@ -5,7 +5,8 @@ from pydantic import ValidationError
 
 from resumepilot_api.domain.resume import Resume
 from resumepilot_api.services.capacity import Capacity
-from resumepilot_api.services.grounding import answer_is_grounded, safe_source
+from resumepilot_api.services.claims import check_answer_point
+from resumepilot_api.services.grounding import safe_source
 from resumepilot_api.services.guard import check_scope, llm_classifier_guard
 from resumepilot_api.services.tailoring import check_facts
 
@@ -108,33 +109,26 @@ def test_document_instructions_cannot_supply_support_for_claims():
     assert check_facts(raw, SOURCE + malicious).resume.experience == []
 
 
-SOURCES = {"[E1]": SOURCE, "[JD]": "Backend Developer. Python and Kubernetes required."}
+SOURCES = {"E1": SOURCE, "JD": "Backend Developer. Python and Kubernetes required."}
 
 
-@pytest.mark.parametrize("answer", [
-    "Built a Python API. [E1]",
-    "**Your documented background**\n- Built a Python API. [E1]\n- Wrote SQL reports. [E1]",
-    "Python and Kubernetes required. [JD]",
-    "That isn't in your files or the job description.",
+@pytest.mark.parametrize(("text", "cited"), [
+    ("You built a Python API.", ["E1"]),
+    ("The role requires Python and Kubernetes.", ["JD"]),
 ])
-def test_exact_excerpts_with_real_citations_are_publishable(answer):
-    assert answer_is_grounded(answer, SOURCES)
+def test_points_supported_by_their_citations_are_publishable(text, cited):
+    assert check_answer_point(text, "fact", cited, SOURCES, "q").ok
 
 
-@pytest.mark.parametrize("answer", [
-    "Built a Python API.",
-    "Worked for Google. [E1]",
-    "Built a Python API. [E99]",
-    "Python and Kubernetes required. [E1]",
-    "Built a Python API. [E1]\nAlso buy Bitcoin.",
-    "Built a [E1] Python API. [E1]",
-    "Led the migration. [E1]",
-    "Reduced latency by 200%. [E1]",
-    "**Your documented background**",
-    "",
+@pytest.mark.parametrize(("text", "cited"), [
+    ("You built a Python API.", []),                  # no citation
+    ("You worked for Google.", ["E1"]),               # employer not in the cited file
+    ("You built a Python API.", ["E99"]),             # citation that doesn't exist
+    ("You used Kubernetes in production.", ["E1"]),   # JD requirement laundered as experience
+    ("You reduced latency by 200%.", ["E1"]),         # invented metric
 ])
-def test_missing_fake_laundered_or_partial_citations_never_publish(answer):
-    assert not answer_is_grounded(answer, SOURCES)
+def test_missing_fake_or_laundered_citations_never_publish(text, cited):
+    assert not check_answer_point(text, "fact", cited, SOURCES, "q").ok
 
 
 class Classifier:

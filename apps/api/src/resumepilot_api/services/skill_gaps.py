@@ -21,6 +21,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from resumepilot_api.agent import prompts
+from resumepilot_api.domain.latex_render import display_text
 from resumepilot_api.ports.embedder import EmbedderPort
 from resumepilot_api.ports.llm import LLMPort
 from resumepilot_api.services.claims import (
@@ -265,7 +266,7 @@ def render(rows: list[GapAssessment], requirements: list[Requirement], facts: di
             parts = [f"**{requirement.label}**{tag[requirement.importance]}"]
             if row.evidence_ids:
                 fact = facts[row.evidence_ids[0]]
-                parts.append(f"{fact.text} [{labels[fact.source]}]")
+                parts.append(f"{display_text(fact.text)} [{labels[fact.source]}]")
             else:
                 parts.append("[JD]")
             if row.missing:

@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from pydantic import BaseModel, ConfigDict, Field
 
 from resumepilot_api.agent import prompts
+from resumepilot_api.domain.latex_render import display_text
 from resumepilot_api.domain.resume import Resume
 from resumepilot_api.ports.llm import LLMError, LLMPort
 from resumepilot_api.services.claims import check_rewrite
@@ -63,6 +64,10 @@ async def rewrite_bullets(llm: LLMPort, resume: Resume, requirements: list[str])
     report = RewriteReport(resume)
     if not items:
         return report
+    # Repair PDF spacing artifacts ("serving500+ userswith") first: they are extraction noise,
+    # not facts, and the checks below compare words and numbers against this text.
+    for _, entry, index, _ in items:
+        entry.bullets[index] = display_text(entry.bullets[index])
     originals = {key: entry.bullets[index] for key, entry, index, _ in items}
     schema = RewriteResult.model_json_schema()
     schema["$defs"]["RewrittenBullet"]["properties"]["id"]["enum"] = list(originals)

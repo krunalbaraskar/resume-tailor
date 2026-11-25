@@ -186,6 +186,11 @@ def _bullets(items: list[str], pattern: re.Pattern[str] | None = None) -> list[s
             r"\resumeItemListEnd"]
 
 
+def display_text(text: str) -> str:
+    """A source fact as people should read it (PDF spacing artifacts repaired)."""
+    return " ".join(_bullet_display(text).split())
+
+
 def _bullet_display(text: str) -> str:
     """Repair bounded PDF word-spacing artifacts for display, never source facts.
 

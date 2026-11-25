@@ -256,3 +256,63 @@ async def test_api_errors_become_llm_errors():
         await make_llm(FakeModels(error=err)).complete(system="S", messages=MSGS, max_tokens=9)
     with pytest.raises(LLMError):
         _ = [p async for p in make_llm(FakeModels(error=err)).stream(system="S", messages=MSGS, max_tokens=9)]
+
+
+# --- structured output and model-specific settings ---------------------------------------------
+
+
+async def test_a_json_schema_is_sent_natively_at_temperature_zero():
+    models = FakeModels([reply('{"ok": true}')])
+    schema = {"type": "object", "properties": {"ok": {"type": "boolean"}}}
+    await make_llm(models).complete(system="S", messages=MSGS, max_tokens=9, json_schema=schema)
+    cfg = models.calls[0]["config"]
+    assert cfg.response_json_schema == schema and cfg.temperature == 0.0
+    assert cfg.response_mime_type == "application/json"
+
+
+async def test_a_model_that_rejects_the_thinking_level_is_retried_without_it():
+    unsupported = errors.ClientError(400, {"error": {"code": 400, "message": "Thinking level MINIMAL is not supported for this model."}})
+    models = FakeModels([reply("ok")], error=unsupported, fail_times=1)
+    llm = make_llm(models)
+    assert await llm.complete(system="S", messages=MSGS, max_tokens=9) == "ok"
+    assert models.calls[0]["config"].thinking_config is not None
+    assert models.calls[1]["config"].thinking_config is None  # learned, and remembered for later calls
+
+
+async def test_a_retired_model_is_skipped_for_the_next_fallback():
+    class PerModel(FakeModels):
+        async def generate_content(self, **kwargs):
+            self.calls.append(kwargs)
+            if kwargs["model"] == "gemini-old":
+                raise errors.ClientError(404, {"error": {"code": 404, "message": "no longer available"}})
+            return reply("from fallback")
+
+    models = PerModel()
+    llm = GeminiLLM("k", "gemini-old", client=SimpleNamespace(aio=SimpleNamespace(models=models)),
+                    retry_delays=(0,), fallback_models=("gemini-new",))
+    assert await llm.complete(system="S", messages=MSGS, max_tokens=9) == "from fallback"
+    assert [c["model"] for c in models.calls] == ["gemini-old", "gemini-new"]  # no retries on a 404
+
+
+async def test_an_exhausted_quota_without_a_per_day_hint_moves_on_immediately():
+    exhausted = errors.ClientError(429, {"error": {"code": 429, "message": "You exceeded your current quota, please check your plan."}})
+    with pytest.raises(LLMQuotaError):
+        await make_llm(FakeModels(error=exhausted)).complete(system="S", messages=MSGS, max_tokens=9)
+
+
+async def test_an_overloaded_model_is_skipped_for_a_while_after_its_retries_run_out():
+    class Overloaded(FakeModels):
+        async def generate_content(self, **kwargs):
+            self.calls.append(kwargs)
+            if kwargs["model"] == "gemini-busy":
+                raise errors.ServerError(503, {"error": {"code": 503, "message": "high demand"}})
+            return reply("ok")
+
+    models = Overloaded()
+    llm = GeminiLLM("k", "gemini-busy", client=SimpleNamespace(aio=SimpleNamespace(models=models)),
+                    retry_delays=(0,), fallback_models=("gemini-ok",))
+    assert await llm.complete(system="S", messages=MSGS, max_tokens=9) == "ok"
+    first = [c["model"] for c in models.calls]
+    assert first == ["gemini-busy", "gemini-busy", "gemini-ok"]  # one retry, then the fallback
+    await llm.complete(system="S", messages=MSGS, max_tokens=9)
+    assert [c["model"] for c in models.calls[len(first):]] == ["gemini-ok"]  # breaker open: no waiting

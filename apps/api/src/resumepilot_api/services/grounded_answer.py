@@ -88,14 +88,15 @@ def render(task: str, kept: list[AnswerPoint], rejected_count: int) -> str:
     if task == "qa" and len(kept) == 1:
         body = line(kept[0])
     elif task == "prep":
-        facts = [p for p in kept if p.kind == "fact"]
-        advice = [p for p in kept if p.kind == "advice"]
-        parts = []
-        if advice:
-            parts += ["**What to prepare**", *(f"- {line(p)}" for p in advice)]
-        if facts:
-            parts += (["", "**From your background**"] if parts else ["**From your background**"])
-            parts += [f"- {line(p)}" for p in facts]
+        groups = (
+            ("What to prepare", [p for p in kept if p.kind == "advice"]),
+            ("What the job asks for", [p for p in kept if p.kind == "fact" and p.citations == ["JD"]]),
+            ("From your background", [p for p in kept if p.kind == "fact" and p.citations != ["JD"]]),
+        )
+        parts: list[str] = []
+        for title, points in groups:
+            if points:
+                parts += ([""] if parts else []) + [f"**{title}**", *(f"- {line(p)}" for p in points)]
         body = "\n".join(parts)
     else:
         body = "\n".join([line(kept[0]), *(f"- {line(p)}" for p in kept[1:])]) if kept else ""
