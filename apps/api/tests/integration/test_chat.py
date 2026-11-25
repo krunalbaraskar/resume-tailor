@@ -103,27 +103,33 @@ def test_pasted_code_is_refused_without_retrieval_or_generation(client, make_use
     assert "I can only help" in text_of(events)
 
 
+NOT_FOUND = {"status": "not_in_sources", "points": []}
+
+
+def jd_point(text):
+    return {"status": "answered", "points": [{"text": text, "citations": ["JD"], "kind": "fact"}]}
+
+
 class SourceAnswerModel:
+    """Scripted answer model: returns the GroundedAnswer JSON built by `answer(payload)`."""
+
     def __init__(self, answer):
         self.answer = answer
         self.prompts = []
 
     async def complete(self, **kwargs):
         from resumepilot_api.adapters.fake_llm import FakeLLM
-        from resumepilot_api.services.quote_selection import SYSTEM
-        if kwargs["system"] == SYSTEM:
-            return '{"passages":[]}'
+        from resumepilot_api.agent.prompts import ANSWER_SYSTEM
+        if kwargs["system"] == ANSWER_SYSTEM:
+            payload = json.loads(kwargs["messages"][-1]["content"])
+            self.prompts.append(payload)
+            return json.dumps(self.answer(payload) if callable(self.answer) else self.answer)
         return await FakeLLM().complete(**kwargs)
-
-    async def stream(self, **kwargs):
-        prompt = kwargs["messages"][-1]["content"]
-        self.prompts.append(prompt)
-        yield self.answer(prompt) if callable(self.answer) else self.answer
 
 
 def test_a_question_the_files_cannot_answer_is_refused_not_guessed(client, make_user, monkeypatch):
     from resumepilot_api.http.routers import chat as chat_router
-    model = SourceAnswerModel("That isn't in your files or the job description.")
+    model = SourceAnswerModel(NOT_FOUND)
     monkeypatch.setattr(chat_router, "get_llm", lambda: model)
     user = make_user()
     sid = setup_session(client, user)
@@ -135,7 +141,8 @@ def test_a_question_the_files_cannot_answer_is_refused_not_guessed(client, make_
 
 def test_a_question_about_the_job_is_answered_from_the_job_description(client, make_user, monkeypatch):
     from resumepilot_api.http.routers import chat as chat_router
-    model = SourceAnswerModel(lambda prompt: "That isn't in your files or the job description." if "haskell" in prompt else "Qualifications: preferred languages C++, Java or Python. [JD]")
+    model = SourceAnswerModel(lambda p: NOT_FOUND if "haskell" in p["question"]
+                              else jd_point("Qualifications: preferred languages C++, Java or Python."))
     monkeypatch.setattr(chat_router, "get_llm", lambda: model)
     user = make_user()
     jd = "Backend Engineer\nQualifications: preferred languages C++, Java or Python."
@@ -143,12 +150,13 @@ def test_a_question_about_the_job_is_answered_from_the_job_description(client, m
     for question in ("is c++ needed?", "Does the job require C++?"):
         assert "[JD]" in text_of(chat(client, user, sid, question))
     assert "job description." in text_of(chat(client, user, sid, "is haskell needed?"))
-    assert all(jd in prompt for prompt in model.prompts)
+    assert all(any(s["id"] == "JD" and s["text"] == jd for s in p["sources"]) for p in model.prompts)
 
 
 def test_job_questions_work_even_before_any_file_is_uploaded(client, make_user, monkeypatch):
     from resumepilot_api.http.routers import chat as chat_router
-    model = SourceAnswerModel(lambda prompt: "That isn't in your files or the job description." if "<question>Tell me about my projects" in prompt else "Need FastAPI and Docker. [JD]")
+    model = SourceAnswerModel(lambda p: NOT_FOUND if p["question"].startswith("Tell me about my projects")
+                              else jd_point("Need FastAPI and Docker."))
     monkeypatch.setattr(chat_router, "get_llm", lambda: model)
     user = make_user()
     sid = setup_session(client, user, notes=None, jd="Backend Engineer\nNeed FastAPI and Docker.")

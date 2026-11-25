@@ -66,3 +66,6 @@ class Resume(ResumeModel):
     projects: list[Project] = Field(default_factory=list, max_length=12)
     skills: list[SkillGroup] = Field(default_factory=list, max_length=10)
     achievements: list[Achievement] = Field(default_factory=list, max_length=12)
+    # The candidate's documented skills that the JD asks for. Computed by code (never by the
+    # model); the renderer lists them first and sets them in bold.
+    emphasis: list[Skill] = Field(default_factory=list, max_length=20)

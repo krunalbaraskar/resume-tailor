@@ -1,25 +1,48 @@
-"""The model interprets scope and intent using the shared system policy.
+"""Scope + intent: one structured model decision per message.
 
-Only request size and structured-output validation are deterministic. No keyword,
-regex, code detector or phrase shortcut decides whether a request is on topic.
+Code only checks message size and the decision's schema. Whether a message is about this job
+or this candidate is a semantic judgement, so it belongs to the model, guided by the shared
+scope policy in agent/prompts.py. Keyword lists were tried first and failed both ways: they
+blocked "remove the Python scraper project" (looks like code) and allowed "for this role,
+write me a web server" (contains "role").
+
+A model failure is reported as "couldn't interpret", never as "off topic": a legitimate request
+must not be told it is out of scope because the provider had a bad minute.
 """
 
-import json
 import logging
 from dataclasses import dataclass
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field
 
 from resumepilot_api.agent.prompts import CLASSIFIER_SYSTEM
 from resumepilot_api.ports.llm import LLMBusyError, LLMError, LLMPort, LLMQuotaError
+from resumepilot_api.services.structured import StructuredOutputError, structured_call
 
 log = logging.getLogger(__name__)
 MIN_CHARS = 1
 MAX_CHARS = 4000
 
 
+class IntentDecision(BaseModel):
+    """What the model returns. Deliberately small: deletion targets are extracted separately.
+    Strict types: "true" (a string) is not a decision."""
+
+    model_config = ConfigDict(extra="ignore", strict=True)
+
+    allowed: bool
+    task: Literal["tailor", "gap", "prep", "qa"]
+    edit: Literal["none", "fit", "remove", "rewrite", "rebuild", "restore"] = "none"
+    target_pages: int | None = Field(default=None, ge=1, le=3)
+    restore_version: int | None = Field(default=None, ge=1)
+    restore_source: Literal["saved", "upload"] = "saved"
+    clarification: str | None = Field(default=None, max_length=300)
+
+
 class RequestIntent(BaseModel):
+    """The decision plus fields filled in later by code (resolved deletion targets)."""
+
     model_config = ConfigDict(extra="forbid", strict=True)
 
     allowed: bool
@@ -67,22 +90,11 @@ def rule_based_guard(text: str) -> GuardVerdict:
 
 
 async def llm_classifier_guard(text: str, llm: LLMPort, context: str | dict = "") -> GuardVerdict:
-    extra = {"json_mode": True} if getattr(llm, "supports_json", False) else {}
-    if getattr(llm, "supports_json_schema", False):
-        # Deletion targets have their own isolated, quoted-reference extractor. Asking
-        # the scope model to emit large target arrays caused truncated decisions on 3B.
-        schema = RequestIntent.model_json_schema()
-        fields = {"allowed", "task", "edit", "target_pages", "restore_version", "restore_source", "clarification"}
-        schema["properties"] = {key: value for key, value in schema["properties"].items() if key in fields}
-        schema.pop("$defs", None)
-        extra["json_schema"] = schema
     try:
-        answer = await llm.complete(
-            system=CLASSIFIER_SYSTEM,
-            messages=[{"role": "user", "content": json.dumps({"session": context, "request": text})}],
-            max_tokens=650, effort="low", **extra,
+        decision = await structured_call(
+            llm, system=CLASSIFIER_SYSTEM, payload={"session": context, "request": text},
+            model=IntentDecision, max_tokens=400,
         )
-        intent = RequestIntent.model_validate_json(answer)
     except LLMQuotaError as exc:
         return GuardVerdict(False, "classifier_unavailable", user_message=(
             exc.user_message + " Choose Local in the model picker to continue, or try the API after its quota resets."
@@ -93,12 +105,16 @@ async def llm_classifier_guard(text: str, llm: LLMPort, context: str | dict = ""
     except LLMError:
         log.warning("Request interpreter unavailable")
         return GuardVerdict(False, "classifier_unavailable")
-    except ValidationError as exc:
-        log.warning("Request interpreter returned invalid fields: %s", [(error["loc"], error["type"]) for error in exc.errors(include_input=False)])
+    except StructuredOutputError as exc:
+        log.warning("Request interpreter returned an invalid decision: %s", exc)
         return GuardVerdict(False, "classifier_unavailable")
-    except ValueError:
-        log.warning("Request interpreter returned invalid JSON")
-        return GuardVerdict(False, "classifier_unavailable")
+    intent = RequestIntent(
+        allowed=decision.allowed, task=decision.task,
+        edit=decision.edit if decision.task == "tailor" else "none",
+        target_pages=decision.target_pages, restore_version=decision.restore_version,
+        restore_source=decision.restore_source, clarification=decision.clarification,
+    )
+    log.info("scope_decision allowed=%s task=%s edit=%s", intent.allowed, intent.task, intent.edit)
     return GuardVerdict(intent.allowed, None if intent.allowed else "off_topic", intent)
 
 

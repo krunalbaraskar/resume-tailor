@@ -1,3 +1,5 @@
+import json
+
 import pytest
 from pydantic import ValidationError
 
@@ -187,27 +189,54 @@ def test_capacity_is_bounded_and_released_on_failure():
         assert next_request
 
 
+class Scripted:
+    """Returns the same answer JSON for every call (including the corrective retry)."""
+
+    def __init__(self, reply):
+        self.reply, self.calls = reply, 0
+
+    async def complete(self, **kwargs):
+        self.calls += 1
+        return self.reply if isinstance(self.reply, str) else json.dumps(self.reply)
+
+
+def _answer(*points, status="answered"):
+    return {"status": status, "points": [{"text": t, "citations": c, "kind": k} for t, c, k in points]}
+
+
 @pytest.mark.parametrize("reply", [
-    '{"passages":["P999"]}', '{"passages":["P1"],"text":"Google"}',
-    '{"passages":"P1"}', '{"passages":[1]}', 'not json',
+    _answer(("Built a Python API.", ["E9"], "fact")),          # invented citation
+    _answer(("Built a Python API at Google.", ["E1"], "fact")),  # invented employer
+    _answer(("Built a Python API.", [], "fact")),               # no citation
+    "not json",
 ])
-def test_quote_selection_cannot_introduce_text_or_invent_passage_ids(reply):
-    from resumepilot_api.services.quote_selection import render_selection
+async def test_answers_cannot_introduce_text_or_invent_citations(reply):
+    from resumepilot_api.domain.entities import Evidence
+    from resumepilot_api.services.grounded_answer import answer_question
 
-    assert render_selection(reply, {"P1": ("[E1]", "Built a Python API.")}) is None
-
-
-def test_quote_selection_preserves_source_case_and_controls_citations():
-    from resumepilot_api.services.quote_selection import catalogue, render_selection
-
-    records = catalogue({"[E1]": "Built a Python API."})
-    assert render_selection('{"passages":["P1"]}', records) == "- Built a Python API. [E1]"
+    evidence = [Evidence(chunk_id="1", content="Built a Python API.", filename="notes.md")]
+    result = await answer_question(Scripted(reply), task="qa", question="What did I build?", jd=None, evidence=evidence)
+    assert result.status == "unverified" and "Google" not in result.text
 
 
-@pytest.mark.parametrize("question", ["What salary does the job offer?", "Is the job remote?", "What benefits are offered?"])
-async def test_unstated_job_attributes_abstain_without_guessing(question):
-    from resumepilot_api.services.quote_selection import select_quotes
+@pytest.mark.parametrize(("question", "claim"), [
+    ("What salary does the job offer?", "The role pays INR 75,000 a month."),
+    ("Is the job remote?", "The role is remote from Bengaluru."),
+])
+async def test_unstated_job_attributes_are_never_invented(question, claim):
+    from resumepilot_api.services.grounded_answer import answer_question
 
-    llm = Classifier('{"passages":["P1"]}')
-    assert await select_quotes(llm, question, "qa", {"[JD]": "Python required."}) == "That isn't in your files or the job description."
-    assert llm.calls == 0
+    llm = Scripted(_answer((claim, ["JD"], "fact")))
+    result = await answer_question(llm, task="qa", question=question, jd="Python required.", evidence=[])
+    assert result.status == "unverified" and "75,000" not in result.text and "Bengaluru" not in result.text
+    assert llm.calls == 2  # one corrective retry, then an honest refusal
+
+
+async def test_a_verified_answer_is_rendered_with_its_citations():
+    from resumepilot_api.domain.entities import Evidence
+    from resumepilot_api.services.grounded_answer import answer_question
+
+    evidence = [Evidence(chunk_id="1", content="Built a Python API with FastAPI.", filename="notes.md")]
+    llm = Scripted(_answer(("Yes: you built a Python API with FastAPI.", ["E1"], "fact")))
+    result = await answer_question(llm, task="qa", question="Do I know FastAPI?", jd="FastAPI required.", evidence=evidence)
+    assert result.text == "Yes: you built a Python API with FastAPI. [E1]"

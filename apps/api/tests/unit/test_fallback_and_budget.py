@@ -99,10 +99,19 @@ async def test_json_mode_reaches_only_the_models_that_understand_it():
     assert plain.kwargs == [{}] and smart.kwargs == [{"json_mode": True}]
 
 
-def test_the_prompt_must_fit_the_smallest_window_in_the_chain():
-    assert FallbackLLM([Member(), Member(budget=20_000)]).input_char_budget == 20_000
-    assert FallbackLLM([Member(budget=90_000), Member(budget=20_000)]).input_char_budget == 20_000
-    assert FallbackLLM([Member(), Member()]).input_char_budget is None
+def test_prompts_are_sized_for_the_primary_model():
+    # A cloud primary should not be throttled to a local fallback's 8k window...
+    assert FallbackLLM([Member(), Member(budget=20_000)]).input_char_budget is None
+    assert FallbackLLM([Member(budget=90_000), Member(budget=20_000)]).input_char_budget == 90_000
+
+
+async def test_a_fallback_too_small_for_the_prompt_is_skipped_with_a_clear_reason():
+    # ...so a fallback only takes a prompt that actually fits it, never a silently truncated one.
+    api = Member("api", error=LLMQuotaError("Daily limit used up."))
+    small = Member("local", budget=50)
+    with pytest.raises(LLMQuotaError) as caught:
+        await FallbackLLM([api, small]).complete(system="s" * 40, messages=[{"role": "user", "content": "x" * 40}], max_tokens=5)
+    assert small.calls == 0 and "too large for the local model" in caught.value.user_message
 
 
 # --- the person's choice ---------------------------------------------------------------------

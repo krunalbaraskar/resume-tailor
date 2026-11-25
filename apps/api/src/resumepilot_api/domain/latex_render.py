@@ -150,11 +150,39 @@ def split_preamble(base_tex: str | None) -> str:
     return DEFAULT_PREAMBLE
 
 
-def _bullets(items: list[str]) -> list[str]:
+def _emphasis_pattern(terms: list[str]) -> re.Pattern[str] | None:
+    terms = sorted({t.strip() for t in terms if t.strip()}, key=len, reverse=True)
+    if not terms:
+        return None
+    # Technology boundaries: "Java" must not match inside "JavaScript", "C" not inside "C++".
+    return re.compile(r"(?<![\w+#])(?:" + "|".join(re.escape(t) for t in terms) + r")(?![\w+#])",
+                      re.IGNORECASE)
+
+
+def emphasize(text: str, pattern: re.Pattern[str] | None) -> str:
+    """Escape text for LaTeX, setting matched skill names in bold. Matching happens on the raw
+    text and each piece is escaped separately, so bold can never wrap an escape sequence."""
+    text = " ".join(text.split())
+    if pattern is None:
+        return esc(text)
+
+    def piece(segment: str) -> str:  # like esc(), but keeps the spaces around a bold term
+        return "".join(_SPECIALS.get(ch, ch) for ch in _CONTROL.sub("", segment))
+
+    out, last = [], 0
+    for match in pattern.finditer(text):
+        out += [piece(text[last:match.start()]), rf"\textbf{{{piece(match.group(0))}}}"]
+        last = match.end()
+    out.append(piece(text[last:]))
+    return "".join(out)
+
+
+def _bullets(items: list[str], pattern: re.Pattern[str] | None = None) -> list[str]:
     items = [b for b in items if b.strip()]
     if not items:
         return []
-    return [r"\resumeItemListStart", *[rf"    \resumeItem{{{esc(_bullet_display(b))}}}" for b in items],
+    return [r"\resumeItemListStart",
+            *[rf"    \resumeItem{{{emphasize(' '.join(_bullet_display(b).split()), pattern)}}}" for b in items],
             r"\resumeItemListEnd"]
 
 
@@ -192,6 +220,8 @@ def _header(resume: Resume) -> list[str]:
 
 def render_body(resume: Resume) -> str:
     out = _header(resume)
+    pattern = _emphasis_pattern(resume.emphasis)
+    wanted = {t.casefold() for t in resume.emphasis}
 
     if resume.education:
         out += ["", r"\section{Education}", r"\resumeSubHeadingListStart"]
@@ -208,7 +238,7 @@ def render_body(resume: Resume) -> str:
             out += [r"    \resumeSubheading",
                     f"        {{{company}}}{{{esc(x.location)}}}",
                     f"        {{{esc(x.title)}}}{{{esc(x.dates)}}}",
-                    *_bullets(x.bullets)]
+                    *_bullets(x.bullets, pattern)]
         out.append(r"\resumeSubHeadingListEnd")
 
     if resume.projects:
@@ -219,13 +249,17 @@ def render_body(resume: Resume) -> str:
                 name = rf"\textbf{{\underline{{\href{{{safe_url(p.url)}}}{{{esc(p.name)}}}}}}}"
             tech = f" $|$ \\emph{{{esc(', '.join(p.tech))}}}" if p.tech else ""
             out += [r"    \resumeProjectHeading", f"        {{{name}{tech}}}{{{esc(p.year)}}}",
-                    *_bullets(p.bullets)]
+                    *_bullets(p.bullets, pattern)]
         out.append(r"\resumeSubHeadingListEnd")
 
     groups = [g for g in resume.skills if g.items]
     if groups:
         out += ["", r"\section{Skills}", r"\begin{itemize}[leftmargin=0.15in,itemsep=0pt]"]
-        out += [rf"    \item \textbf{{{esc(g.label)}:}} {esc(', '.join(g.items))}" for g in groups]
+        for g in groups:
+            # Skills the JD asks for come first in their group and are set in bold.
+            items = sorted(g.items, key=lambda item: item.casefold() not in wanted)
+            shown = ", ".join(rf"\textbf{{{esc(i)}}}" if i.casefold() in wanted else esc(i) for i in items)
+            out.append(rf"    \item \textbf{{{esc(g.label)}:}} {shown}")
         out.append(r"\end{itemize}")
 
     if resume.achievements:

@@ -2,7 +2,7 @@ from collections.abc import AsyncIterator
 from contextvars import ContextVar
 from typing import Literal, Protocol, TypedDict
 
-# Which model produced the latest answer in this request, e.g. 'Gemini · gemini-3.7-flash' or
+# Which model produced the latest answer in this request, e.g. 'Gemini · gemini-3.6-flash' or
 # 'Local · qwen2.5:7b'. Adapters set it after a successful call; the chat shows it to the user.
 # (A context variable, so concurrent requests never see each other's value.)
 used_model: ContextVar[str | None] = ContextVar("used_model", default=None)
@@ -46,12 +46,19 @@ class LLMRefusedError(LLMError):
 
 
 class LLMPort(Protocol):
-    """Anything that can complete or stream a chat. Swappable (Anthropic, fake for tests)."""
+    """Anything that can complete or stream a chat (Gemini, Claude, a local model, a test fake).
+
+    Optional capabilities, read with getattr() so simple fakes don't need them:
+    - supports_json: `complete(json_mode=True)` forces a JSON reply.
+    - supports_json_schema: `complete(json_schema={...})` constrains the reply to a JSON Schema
+      (constrained decoding). Adapters run schema calls at temperature 0 for repeatability.
+    - input_char_budget: the prompt size (characters) the model can actually read; None = large.
+    """
 
     async def complete(
         self, *, system: str, messages: list[LLMMessage], max_tokens: int, effort: str = "low"
     ) -> str:
-        """One-shot call returning the full text. Used for small jobs like classification."""
+        """One-shot call returning the full text. Used for every structured decision."""
         ...
 
     def stream(

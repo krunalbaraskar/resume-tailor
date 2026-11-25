@@ -45,27 +45,23 @@ from resumepilot_api.ports.llm import (
     used_model,
 )
 from resumepilot_api.services.answering import (
-    build_prompt,
     canned_events,
     recent_history,
     save_exchange,
     tailor_events,
 )
-from resumepilot_api.services.context_budget import CHAT_PROMPT_OVERHEAD, fit_evidence
+from resumepilot_api.services.context import gather_context
+from resumepilot_api.services.context_budget import CHAT_PROMPT_OVERHEAD
 from resumepilot_api.services.draft_quality import incomplete_reason
-from resumepilot_api.services.grounding import (
-    ABSTENTIONS,
-    answer_is_grounded,
-    safe_source,
-)
+from resumepilot_api.services.grounded_answer import answer_question
+from resumepilot_api.services.grounding import safe_source
 from resumepilot_api.services.guard import RequestIntent, check_scope
 from resumepilot_api.services.parsing import ParseError
-from resumepilot_api.services.quote_selection import select_quotes
 from resumepilot_api.services.removal_targets import tokens
 from resumepilot_api.services.resume_edits import resume_entries
 from resumepilot_api.services.resume_import import import_uploaded_resume
-from resumepilot_api.services.retrieval import retrieve
 from resumepilot_api.services.skill_gaps import GapError, compare_requirements
+from resumepilot_api.services.source_extraction import enrich_inventory
 from resumepilot_api.services.tailoring_inventory import (
     build_inventory,
     load_source_documents,
@@ -236,7 +232,7 @@ async def route(state: ChatState, config: RunnableConfig) -> ChatState:
             _emit("error", {"message": "Session not found."})
             return {"stop": True}
         jd, base_tex = session.jd_text, session.base_tex
-        history = await recent_history(db, ctx.user_id, ctx.session_id) if task == "qa" else []
+        history = await recent_history(db, ctx.user_id, ctx.session_id) if task in ("qa", "prep") else []
     _emit("status", {"stage": "route", "task_type": task})
 
     if task in ("tailor", "gap", "prep") and not (jd and jd.strip()):
@@ -249,25 +245,21 @@ async def retrieve_evidence(state: ChatState, config: RunnableConfig) -> ChatSta
     _emit("status", {"stage": "retrieve"})
     task, jd = state["task"], state.get("jd")
     if task == "gap":
-        # A gap is a comparison across the complete owned source set. Missing a
-        # retrieval window cannot establish that the candidate has no evidence.
+        # A gap is a comparison across the complete owned source set (see skill_gaps.py).
+        # A missed retrieval window must never read as "the candidate lacks this".
         return {"evidence": []}
-    search_text = state["question"] if task == "qa" else (jd or state["question"])[:1000]
+    query = state["question"] if task == "qa" else f"{state['question']}\n{(jd or '')[:1500]}"
+    history_chars = sum(len(m["content"]) for m in state.get("history", []))
     async with SessionLocal() as db:
-        evidence = await retrieve(
-            db, ctx.embedder, search_text, session_id=ctx.session_id, user_id=ctx.user_id
+        gathered = await gather_context(
+            db, ctx.embedder, user_id=ctx.user_id, session_id=ctx.session_id, query=query,
+            budget_chars=getattr(ctx.llm, "input_char_budget", None),  # small for local models
+            reserved_chars=len(prompts.truncate_jd(jd)) + CHAT_PROMPT_OVERHEAD + history_chars,
         )
-    # Scope and intent were already decided by the model. Do not veto contextual
-    # questions with a second lexical test. The answer prompt and source verifier handle
-    # whether the supplied material actually contains an answer.
-    if not evidence and (task != "qa" or not (jd and jd.strip())):
+    evidence = gathered.evidence
+    log.info("context mode=%s chunks=%d/%d", gathered.mode, len(evidence), gathered.total_chunks)
+    if not evidence and not (task == "qa" and jd and jd.strip()):
         return {"canned": (prompts.NO_EVIDENCE, task)}
-    budget = getattr(ctx.llm, "input_char_budget", None)  # a small local model has a small window
-    if evidence and budget:
-        history_chars = sum(len(m["content"]) for m in state.get("history", []))
-        evidence = fit_evidence(
-            evidence, budget, len(prompts.truncate_jd(jd)) + CHAT_PROMPT_OVERHEAD + history_chars
-        )
     if evidence:
         _emit(
             "sources",
@@ -286,9 +278,6 @@ async def generate(state: ChatState, config: RunnableConfig) -> ChatState:
     ctx = _ctx(config)
     task, question = state["task"], state["question"]
     _emit("status", {"stage": "generate"})
-    user_prompt, max_tokens = build_prompt(task, question, state.get("jd"), state["evidence"])
-    messages: list[LLMMessage] = [*state.get("history", []), {"role": "user", "content": user_prompt}]
-    pieces: list[str] = []
     used_model.set(None)
     try:
         if task == "gap":
@@ -302,16 +291,23 @@ async def generate(state: ChatState, config: RunnableConfig) -> ChatState:
             base = next((file for file in files if file.kind == "base"), None)
             imported = await import_uploaded_resume(base) if base else None
             inventory = build_inventory(imported.resume if imported else None, await load_source_documents(files))
+            await enrich_inventory(ctx.llm, inventory)
             comparison = await compare_requirements(ctx.llm, inventory, state.get("jd") or "", question, embedder=ctx.embedder)
-            pieces = [comparison.answer]
+            answer = comparison.answer
             _emit("sources", {"sources": comparison.sources})
         else:
-            async for piece in ctx.llm.stream(
-                system=prompts.SYSTEM_PROMPT, messages=messages, max_tokens=max_tokens, effort="medium"
-            ):
-                pieces.append(piece)
-                if sum(map(len, pieces)) > 8000:
-                    return {"canned": (prompts.UNVERIFIED_ANSWER, "refused")}
+            # Model output is buffered and verified before anything reaches the browser.
+            result = await answer_question(
+                ctx.llm, task=task, question=question, jd=state.get("jd"),
+                evidence=state["evidence"], history=state.get("history", []),
+            )
+            _emit("status", {"stage": "verify"})
+            log.info("answer task=%s status=%s kept=%d rejected=%d", task, result.status,
+                     len(result.kept), len(result.rejected))
+            if result.status == "unverified":
+                # Saved as "refused" so a withheld answer never becomes context for later turns.
+                return {"canned": (result.text, "refused")}
+            answer = result.text
     except GapError as exc:
         _emit("error", {"message": str(exc)})
         return {"stop": True}
@@ -334,24 +330,7 @@ async def generate(state: ChatState, config: RunnableConfig) -> ChatState:
         _emit("error", {"message": "The AI service had a problem. Please try again."})
         return {"stop": True}
 
-    answer = "".join(pieces).strip()
-    _emit("status", {"stage": "verify"})
-    sources = {f"[E{i}]": e.content for i, e in enumerate(state["evidence"], 1)}
-    if state.get("jd"):
-        sources["[JD]"] = state["jd"]
-    if task != "gap" and (not answer_is_grounded(answer, sources) or answer in ABSTENTIONS):
-        try:
-            replacement = await select_quotes(ctx.llm, question, task, sources)
-        except LLMError:
-            replacement = None
-        if replacement and answer_is_grounded(replacement, sources):
-            answer = replacement
-            pieces = [answer]
-    if task != "gap" and not answer_is_grounded(answer, sources):
-        log.info("Withheld ungrounded model reply (task=%s)", task)
-        return {"canned": (prompts.UNVERIFIED_ANSWER, "refused")}
-    for piece in pieces:
-        _emit("token", {"text": piece})
+    _emit("token", {"text": answer})
     message_id = await save_exchange(ctx.user_id, ctx.session_id, question, answer, task)
     if label := used_model.get():  # which model actually answered (API or local)
         _emit("model", {"label": label})

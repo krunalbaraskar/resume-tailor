@@ -36,27 +36,32 @@ class ComparisonModel:
     async def complete(self, *, system, messages, **kwargs):
         if system == prompts.CLASSIFIER_SYSTEM:
             return json.dumps({"allowed": True, "task": "gap", "edit": "none"})
-        assert system == prompts.SKILL_GAP_SYSTEM, "Gap comparison must not fall through to quote extraction"
         payload = json.loads(messages[0]["content"])
+        if system == prompts.EXTRACT_SYSTEM:
+            return json.dumps({"entries": []})
+        if system == prompts.GAP_REQUIREMENTS_SYSTEM:
+            return json.dumps({"requirements": [
+                {"id": s["id"], "label": s["text"].rstrip("."),
+                 "importance": "learn" if s["text"].startswith("Learn") else "must"}
+                for s in payload["statements"] if "Job Title" not in s["text"]]})
+        assert system == prompts.GAP_ASSESS_SYSTEM, "Gap comparison must use the typed comparison service"
         self.comparison_calls.append(payload)
         rows = []
         for requirement in payload["requirements"]:
-            quote = requirement["quote"].casefold()
+            quote = requirement["text"].casefold()
             if "datadog" in quote:
-                row = {"requirement_id": requirement["id"], "status": "not_documented", "evidence_ids": [], "category": "development"}
+                row = {"requirement_id": requirement["id"], "status": "not_documented", "evidence_ids": [],
+                       "missing": ["Datadog"], "advice": "Mention any monitoring you have set up."}
             else:
                 term = "C++" if "programming" in quote else "PostgreSQL reporting API" if "databases" in quote else "unit tests"
                 fact = next(fact for fact in payload["facts"] if term.casefold() in fact["text"].casefold())
-                row = {"requirement_id": requirement["id"], "status": "partial" if "integration tests" in quote else "documented",
-                       "evidence_ids": [fact["id"]], "category": "core"}
+                partial = "integration tests" in quote
+                row = {"requirement_id": requirement["id"], "status": "partial" if partial else "documented",
+                       "evidence_ids": [fact["id"]], "missing": ["integration tests"] if partial else []}
             if self.fault == "unknown_fact" and row["status"] != "not_documented":
                 row["evidence_ids"] = ["F999999"]
             rows.append(row)
         return json.dumps({"assessments": [] if self.fault == "empty" else rows})
-
-    async def stream(self, **kwargs):
-        raise AssertionError("Gap comparisons must use the typed comparison service")
-        yield ""  # pragma: no cover
 
 
 def upload(client, user, sid, name, data, kind="context"):
@@ -103,8 +108,8 @@ def test_gap_analysis_compares_original_and_late_uploads_instead_of_refusing_an_
     events = chat(client, user, sid, "What skills am I missing for this role?")
     answer = text_of(events)
     assert events[-1][1]["task_type"] == "gap"
-    assert "Datadog" in answer and "not documented" in answer.casefold()
-    assert "partial" in answer.casefold()
+    assert "Datadog" in answer and "not shown in your files" in answer.casefold()
+    assert "partly documented" in answer.casefold() and "Not shown: integration tests" in answer
     assert "PostgreSQL reporting API" in answer
     assert "C++" in answer and "[JD]" in answer and "[E" in answer
     assert "That isn't in your files or the job description." not in answer

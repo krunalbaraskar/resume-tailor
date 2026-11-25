@@ -1,9 +1,9 @@
-import io
+﻿import io
 import json
 
 from test_chat import chat, setup_session, text_of
 
-from resumepilot_api.adapters.fake_llm import fake_intent
+from resumepilot_api.adapters.fake_llm import fake_intent, fake_reply
 from resumepilot_api.http.routers import chat as chat_router
 
 JD = "Backend Engineer\nNeed FastAPI, pgvector and Docker."
@@ -47,7 +47,7 @@ def test_the_chat_message_stays_short_and_the_notes_go_in_the_output(client, mak
         async def complete(self, *, system, messages, max_tokens, effort="low"):
             if "Build a tailored resume for the user" in messages[-1]["content"]:
                 return json.dumps({"projects": [{"name": "DocPilot", "bullets": ["Cut latency by 40%."]}], "skills": [{"label": "L", "items": ["Python", "Haskell", "Erlang", "Elixir"]}]})
-            return fake_intent(messages[-1]["content"])
+            return fake_reply(system, messages[-1]["content"])
 
     monkeypatch.setattr(chat_router, "get_llm", lambda: InventiveLLM())
     user = make_user()
@@ -56,7 +56,7 @@ def test_the_chat_message_stays_short_and_the_notes_go_in_the_output(client, mak
     events = tailor(client, user, sid)
     said = text_of(events)
     assert "version 1" in said and "3 items need review" in said
-    assert "Haskell" not in said and "•" not in said  # the long list is not in the chat
+    assert "Haskell" not in said and "â€¢" not in said  # the long list is not in the chat
     assert len(output_event(events)["warnings"]) == 3  # ...it is in the output instead
 
 
@@ -73,7 +73,7 @@ def test_a_page_limit_is_enforced_on_the_real_pdf_by_trimming(client, make_user,
         async def complete(self, *, system, messages, max_tokens, effort="low"):
             if "Build a tailored resume for the user" in messages[-1]["content"]:
                 return json.dumps(long_resume)
-            return fake_intent(messages[-1]["content"])
+            return fake_reply(system, messages[-1]["content"])
 
     class TexCompiler:  # the "PDF" is the LaTeX text, so page count can follow the content
         async def compile(self, tex):
@@ -110,7 +110,7 @@ def test_a_follow_up_request_is_applied_on_top_of_the_previous_version(client, m
             if "Build a tailored resume for the user" in messages[-1]["content"]:
                 prompts_seen.append(messages[-1]["content"])
                 return json.dumps({"header": {"name": "Ada Lovelace"}, "projects": [{"name": "DocPilot", "bullets": ["Cut latency by 40%."]}], "skills": [{"label": "L", "items": ["Python"]}]})
-            return fake_intent(messages[-1]["content"])
+            return fake_reply(system, messages[-1]["content"])
 
     monkeypatch.setattr(chat_router, "get_llm", lambda: SpyLLM())
     user = make_user()
@@ -152,7 +152,7 @@ def test_the_base_resume_is_what_the_model_builds_on(client, make_user, monkeypa
             if "Build a tailored resume for the user" in messages[-1]["content"]:
                 seen.append(messages[-1]["content"])
                 return json.dumps({"header": {"name": "Ada"}})
-            return fake_intent(messages[-1]["content"])
+            return fake_reply(system, messages[-1]["content"])
 
     monkeypatch.setattr(chat_router, "get_llm", lambda: SpyLLM())
     user = make_user()
@@ -192,7 +192,7 @@ def test_made_up_skills_are_stripped_and_reported(client, make_user, monkeypatch
                     "projects": [{"name": "DocPilot", "tech": ["FastAPI", "Kubernetes"],
                                   "bullets": ["Cut latency by 40%", "Saved $2M"]}],
                 })
-            return fake_intent(messages[-1]["content"])
+            return fake_reply(system, messages[-1]["content"])
 
     monkeypatch.setattr(chat_router, "get_llm", lambda: InventiveLLM())
     user = make_user()
@@ -209,15 +209,14 @@ def test_made_up_skills_are_stripped_and_reported(client, make_user, monkeypatch
 def test_an_overloaded_model_gives_a_clear_message_not_a_generic_error(client, make_user, monkeypatch):
     from resumepilot_api.ports.llm import LLMBusyError
 
-    class BusyLLM:
+    class BusyLLM:  # the scope decision works; every generation call is overloaded
         async def complete(self, *, system, messages, max_tokens, effort="low"):
-            if "Build a tailored resume for the user" in messages[-1]["content"]:
-                raise LLMBusyError("503 UNAVAILABLE")
-            return fake_intent(messages[-1]["content"])
-
-        async def stream(self, **kwargs):
+            from resumepilot_api.agent.prompts import CLASSIFIER_SYSTEM, EXTRACT_SYSTEM
+            if system == CLASSIFIER_SYSTEM:
+                return fake_intent(messages[-1]["content"])
+            if system == EXTRACT_SYSTEM:
+                return fake_reply(system, messages[-1]["content"])
             raise LLMBusyError("503 UNAVAILABLE")
-            yield ""  # pragma: no cover
 
     monkeypatch.setattr(chat_router, "get_llm", lambda: BusyLLM())
     user = make_user()
@@ -225,7 +224,7 @@ def test_an_overloaded_model_gives_a_clear_message_not_a_generic_error(client, m
 
     events = tailor(client, user, sid)
     assert events[-1][0] == "error" and "overloaded right now" in events[-1][1]["message"]
-    # the same for an ordinary question (the streaming path)
+    # the same for an ordinary question (the answer path)
     q = chat(client, user, sid, "Tell me about my DocPilot project experience")
     assert q[-1][0] == "error" and "overloaded right now" in q[-1][1]["message"]
 

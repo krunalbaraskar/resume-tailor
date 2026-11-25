@@ -11,7 +11,7 @@ from collections.abc import Sequence
 from resumepilot_api.domain.entities import Evidence
 
 MIN_EVIDENCE_CHARS = 4_000  # always leave room for a few chunks, even in a tiny context
-CHAT_PROMPT_OVERHEAD = 3_500  # the instructions around a chat question's job description and evidence
+CHAT_PROMPT_OVERHEAD = 5_000  # the answer system prompt + JSON framing around the JD and evidence
 TAILOR_PROMPT_OVERHEAD = 6_000  # the longer rules and JSON shape of the resume prompt
 PER_CHUNK_OVERHEAD = 120  # the "[E3] (file · section)" line in front of every chunk
 

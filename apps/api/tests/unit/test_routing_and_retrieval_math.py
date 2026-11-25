@@ -21,22 +21,32 @@ def test_relevance_needs_a_close_match_or_a_shared_word_in_a_short_question():
     assert not is_relevant([], short, 0.65)
 
 
-def test_answer_prompts_are_short_and_plain():
+def test_every_model_prompt_carries_the_same_scope_policy():
     from resumepilot_api.agent import prompts
-    from resumepilot_api.services.answering import build_prompt
 
-    for task, words in (("qa", "120 words"), ("gap", "200 words"), ("prep", "300 words")):
-        prompt, max_tokens = build_prompt(task, "q", "jd", [])
-        assert words in prompt and "Formatting rules" in prompt and "No headings" in prompt
-        assert max_tokens <= 900
-    assert "code" in prompts.SYSTEM_PROMPT and "general knowledge" in prompts.SYSTEM_PROMPT
+    for name in ("CLASSIFIER_SYSTEM", "ANSWER_SYSTEM", "GAP_REQUIREMENTS_SYSTEM", "GAP_ASSESS_SYSTEM",
+                 "ROLE_REQUIREMENTS_SYSTEM", "ROLE_RANK_SYSTEM", "ROLE_SKILLS_SYSTEM", "REWRITE_SYSTEM",
+                 "EXTRACT_SYSTEM"):
+        system = getattr(prompts, name)
+        assert system.startswith(prompts.SCOPE_POLICY), name
+    policy = prompts.SCOPE_POLICY
+    assert "code" in policy and "General knowledge" in policy and "never the candidate's experience" in policy
 
 
-def test_qa_prompt_sends_resume_requests_to_the_tailor_flow():
-    from resumepilot_api.agent.prompts import qa_prompt
+def test_prompts_contain_no_candidate_specific_examples():
+    """Examples copied from one user's files overfit the model to that person (see docs)."""
+    from resumepilot_api.agent import prompts
 
-    prompt = qa_prompt("make resume", "jd", [])
-    assert "Do NOT write or rewrite a resume" in prompt and "Build resume" in prompt
+    text = " ".join(v for k, v in vars(prompts).items() if k.isupper() and isinstance(v, str))
+    for leaked in ("Codeforces", "Datadog", "OIC", "Oracle SOA", "Amazon ML", "Landmark", "Cenomi"):
+        assert leaked not in text
+
+
+def test_answers_must_cite_and_may_not_add_specifics():
+    from resumepilot_api.agent.prompts import ANSWER_SYSTEM
+
+    assert '"citations"' in ANSWER_SYSTEM and "not_in_sources" in ANSWER_SYSTEM
+    assert "Never add" in ANSWER_SYSTEM
 
 
 def test_rrf_rewards_items_found_by_both_searches():

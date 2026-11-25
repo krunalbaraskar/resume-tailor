@@ -153,7 +153,7 @@ def test_multiword_skills_match_when_their_words_share_a_paragraph():
 def test_the_resume_builder_is_not_told_to_be_brief():
     from resumepilot_api.agent import prompts
 
-    assert "be brief" in prompts.SYSTEM_PROMPT  # the chat is
+    assert "Up to 6 points" in prompts.SYSTEM_PROMPT  # the chat is short
     assert "brief" not in prompts.TAILOR_SYSTEM_PROMPT.replace("Do not be brief", "")
     assert "do not shorten" in prompts.TAILOR_SYSTEM_PROMPT and "request always wins" in prompts.TAILOR_SYSTEM_PROMPT
     # ...and its own prompt asks for completeness rather than a page limit.

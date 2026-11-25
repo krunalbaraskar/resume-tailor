@@ -39,8 +39,10 @@ from resumepilot_api.ports.llm import (
     LLMRefusedError,
     used_model,
 )
+from resumepilot_api.services.bullet_rewrite import rewrite_bullets
 from resumepilot_api.services.context_budget import TAILOR_PROMPT_OVERHEAD, fit_evidence
 from resumepilot_api.services.draft_quality import incomplete_reason
+from resumepilot_api.services.grounding import contains_skill
 from resumepilot_api.services.guard import RequestIntent
 from resumepilot_api.services.parsing import ParseError
 from resumepilot_api.services.removal_targets import extract_targets, resolve_targets
@@ -57,6 +59,7 @@ from resumepilot_api.services.resume_import import (
 from resumepilot_api.services.retrieval import retrieve
 from resumepilot_api.services.role_tailoring import RolePlanError, select_for_role
 from resumepilot_api.services.source_documents import original_source_text
+from resumepilot_api.services.source_extraction import enrich_inventory
 from resumepilot_api.services.tailoring import (
     TailorError,
     check_facts,
@@ -123,14 +126,22 @@ async def recent_history(db, user_id: uuid.UUID, session_id: uuid.UUID) -> list[
     return [{"role": m.role, "content": m.content} for m in reversed(rows)]  # type: ignore[misc]
 
 
-def build_prompt(task: str, question: str, jd: str | None, evidence) -> tuple[str, int]:
-    """Returns (user prompt, max output tokens)."""
-    # The prompts ask for short answers; these caps are a hard backstop behind that request.
-    if task == "gap":
-        return prompts.gap_prompt(jd, evidence), 700
-    if task == "prep":
-        return prompts.prep_prompt(jd, evidence), 900
-    return prompts.qa_prompt(question, jd, evidence), 450
+def jd_skill_matches(inventory, jd: str, limit: int = 12) -> list[str]:
+    """The candidate's documented skills that the JD names, in the JD's order of mention.
+    Pure string matching on both sides: the model never decides what is highlighted."""
+    names: dict[str, str] = {}
+    for group in inventory.skills:
+        for item in group.items:
+            names.setdefault(item.casefold(), item)
+    for entry in inventory.entries:
+        for item in getattr(entry.data, "tech", []) or []:
+            names.setdefault(item.casefold(), item)
+    found = []
+    for name in names.values():
+        clean = name.split(" (")[0].strip()
+        if 1 < len(clean) <= 40 and contains_skill(clean, jd):
+            found.append((jd.casefold().find(clean.casefold()), clean))
+    return list(dict.fromkeys(name for _, name in sorted(found)))[:limit]
 
 
 TAILOR_EVIDENCE_CHUNKS = 40  # lots of source material, so nothing relevant is missed
@@ -259,6 +270,11 @@ async def tailor_events(
             log.exception("Could not load original evidence for verification")
             yield "error", {"message": "I couldn't verify the original uploads. Please upload your files again."}
             return
+        if inventory is not None:
+            # Notes the fast parser couldn't place (free-form write-ups) are read by the model,
+            # copy-only and verified, so every uploaded project can compete for a place.
+            yield "status", {"stage": "read_sources"}
+            notices += await enrich_inventory(llm, inventory)
     # Old retrieval chunks may contain lossy PDF text. Prefer the imported original.
     base_text = (json.dumps(imported.resume.model_dump(), ensure_ascii=False) if imported
                  else "\n\n".join(base_chunks)[:MAX_BASE_RESUME_CHARS]) or None
@@ -293,13 +309,17 @@ async def tailor_events(
         used_model.set(None)
     links = extract_links(base_tex)
     role_selection = None
+    rewrite = None
     try:
         if selection_edit:
             resume = apply_selection_edit(previous, intent)
         elif inventory and inventory.entries:
             role_selection = await select_for_role(llm, inventory, complete_jd, question, target_pages=target_pages)
-            resume = role_selection.resume
             target_pages = role_selection.plan.target_pages
+            yield "status", {"stage": "rewrite"}
+            rewrite = await rewrite_bullets(llm, role_selection.resume, role_selection.plan.requirements)
+            resume = rewrite.resume
+            resume.emphasis = jd_skill_matches(inventory, complete_jd)
         else:
             resume = await generate_resume(
                 llm, jd, evidence, question, links, base_text, previous, target_pages, grounding_text=source_text
@@ -484,6 +504,14 @@ async def tailor_events(
         available_projects = sum(entry.section == "projects" for entry in inventory.entries)
         if available_projects:
             answer += f" Selected {len(final.projects)} of {available_projects} documented projects for this role."
+        if final.emphasis:
+            shown = ", ".join(final.emphasis[:6]) + (" and more" if len(final.emphasis) > 6 else "")
+            answer += f" Highlighted the skills this job asks for: {shown}."
+    if rewrite and rewrite.reworded:
+        answer += (f" Reworded {rewrite.reworded} bullet{'s' if rewrite.reworded != 1 else ''} to lead with "
+                   "what this job needs")
+        answer += (f"; kept {len(rewrite.rejected)} in your original wording because the rewrite "
+                   "added details not in your files." if rewrite.rejected else ".")
     if pdf is None:
         answer += " The PDF isn't available, but the LaTeX source is saved."
     if warnings:

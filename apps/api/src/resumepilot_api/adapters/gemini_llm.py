@@ -47,7 +47,8 @@ class GeminiLLM:
       out of quota or overloaded.
     """
 
-    supports_json = True  # accepts json_mode=True (the resume builder asks for JSON)
+    supports_json = True  # accepts json_mode=True
+    supports_json_schema = True  # accepts json_schema={...}: constrained decoding, temperature 0
 
     def __init__(
         self,
@@ -99,11 +100,16 @@ class GeminiLLM:
     # --- building requests ----------------------------------------------------------------
 
     def _config(
-        self, system: str, max_tokens: int, json_mode: bool = False
+        self, system: str, max_tokens: int, json_mode: bool = False, json_schema: dict | None = None
     ) -> types.GenerateContentConfig:
         kwargs: dict[str, Any] = {"system_instruction": system, "max_output_tokens": max_tokens}
-        if json_mode:
+        if json_mode or json_schema is not None:
             kwargs["response_mime_type"] = "application/json"
+        if json_schema is not None:
+            # Structured decisions must be repeatable: the same JD and files should give the
+            # same gap analysis or ranking every time, so sampling is turned off.
+            kwargs["response_json_schema"] = json_schema
+            kwargs["temperature"] = 0.0
         if self._thinking_level:
             kwargs["thinking_config"] = types.ThinkingConfig(
                 thinking_level=types.ThinkingLevel(self._thinking_level)
@@ -132,7 +138,8 @@ class GeminiLLM:
     # --- one model at a time --------------------------------------------------------------
 
     async def _complete_with(
-        self, model: str, system: str, messages: list[LLMMessage], max_tokens: int, json_mode: bool = False
+        self, model: str, system: str, messages: list[LLMMessage], max_tokens: int,
+        json_mode: bool = False, json_schema: dict | None = None,
     ) -> str:
         self._check_quota_block(model)
         for attempt in range(len(self._retry_delays) + 1):
@@ -140,10 +147,15 @@ class GeminiLLM:
                 response = await self._client.aio.models.generate_content(
                     model=model,
                     contents=self._contents(messages),
-                    config=self._config(system, max_tokens, json_mode),
+                    config=self._config(system, max_tokens, json_mode, json_schema),
                 )
                 break
             except errors.APIError as exc:
+                if json_schema is not None and getattr(exc, "code", None) == 400:
+                    # A schema feature this model doesn't accept: fall back to plain JSON mode.
+                    # The caller still validates the reply against the same Pydantic model.
+                    log.warning("Gemini rejected the response schema (%s); retrying in JSON mode", model)
+                    return await self._complete_with(model, system, messages, max_tokens, True, None)
                 error = self._classify(exc, model)
                 if isinstance(error, LLMBusyError) and attempt < len(self._retry_delays):
                     delay = self._wait_before_retry(exc, attempt)
@@ -195,11 +207,12 @@ class GeminiLLM:
         max_tokens: int,
         effort: str = "low",
         json_mode: bool = False,
+        json_schema: dict | None = None,
     ) -> str:
         last: LLMError | None = None
         for model in self._models:
             try:
-                return await self._complete_with(model, system, messages, max_tokens, json_mode)
+                return await self._complete_with(model, system, messages, max_tokens, json_mode, json_schema)
             except (LLMQuotaError, LLMBusyError) as exc:
                 log.warning("Gemini model %s unavailable (%s)", model, type(exc).__name__)
                 last = exc  # out of quota or overloaded: try the next model, if there is one

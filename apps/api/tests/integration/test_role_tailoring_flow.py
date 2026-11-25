@@ -118,6 +118,10 @@ class EditorialModel:
                                "target_pages": 1 if self.action in {"rebuild", "fit"} else None})
         if system == EXTRACTION_SYSTEM:
             return json.dumps({"targets": [{"section": "projects", "reference": "Vision Pipeline", "selector": "name"}]})
+        if system == prompts.EXTRACT_SYSTEM:  # free-form notes: nothing claimable in these fixtures
+            return json.dumps({"entries": []})
+        if system == prompts.REWRITE_SYSTEM:  # keep wording, so selection assertions stay exact
+            return json.dumps({"bullets": [{"id": b["id"], "text": b["text"]} for b in payload["bullets"]]})
         role = next(key for key, value in JDS.items()
                     if payload.get("jd") == value or value in payload.get("requirements", []))
         if system == prompts.ROLE_REQUIREMENTS_SYSTEM:

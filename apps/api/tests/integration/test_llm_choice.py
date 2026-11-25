@@ -26,14 +26,21 @@ class ApiOutOfQuota:
         yield ""  # pragma: no cover
 
 
+ANSWER = json.dumps({"status": "answered", "points": [
+    {"text": "DocPilot is a RAG platform built with FastAPI and pgvector.", "citations": ["E1"], "kind": "fact"}]})
+
+
+def scripted(system, messages):
+    from resumepilot_api.agent.prompts import ANSWER_SYSTEM, CLASSIFIER_SYSTEM
+    if system == CLASSIFIER_SYSTEM:
+        return fake_intent(messages[-1]["content"])
+    return ANSWER if system == ANSWER_SYSTEM else "{}"
+
+
 class ApiWorks:
     async def complete(self, *, system, messages, max_tokens, effort="low"):
-        from resumepilot_api.agent.prompts import CLASSIFIER_SYSTEM
-        return fake_intent(messages[-1]["content"]) if system == CLASSIFIER_SYSTEM else "invalid repair"
-
-    async def stream(self, **kwargs):
         used_model.set("Gemini · stub")
-        yield "DocPilot is a RAG platform built with FastAPI and pgvector. [E1]"
+        return scripted(system, messages)
 
 
 class LocalStub:
@@ -46,7 +53,7 @@ class LocalStub:
         self._error = error
         self.prompts = []
 
-    async def complete(self, *, system, messages, max_tokens, effort="low", json_mode=False):
+    async def complete(self, *, system, messages, max_tokens, effort="low", json_mode=False, json_schema=None):
         if self._error:
             raise self._error
         content = messages[-1]["content"]
@@ -55,16 +62,7 @@ class LocalStub:
         if "Build a tailored resume for the user" in content:
             assert json_mode  # the resume builder asks local models for JSON mode
             return json.dumps({"header": {"name": "Ada"}, "projects": [{"name": "DocPilot", "bullets": ["DocPilot is a RAG platform built with FastAPI and pgvector."]}], "skills": [{"label": "L", "items": ["Python"]}]})
-        from resumepilot_api.agent.prompts import CLASSIFIER_SYSTEM
-        return fake_intent(messages[-1]["content"]) if system == CLASSIFIER_SYSTEM else "invalid repair"
-
-    async def stream(self, *, system, messages, max_tokens, effort="medium", json_mode=False):
-        if self._error:
-            raise self._error
-        self.prompts.append(messages[-1]["content"])
-        used_model.set("Local · stub")
-        yield "DocPilot is a RAG platform "
-        yield "built with FastAPI and pgvector. [E1]"
+        return scripted(system, messages)
 
     async def probe(self):
         return self._status
@@ -256,9 +254,9 @@ def test_prompts_are_trimmed_to_fit_a_small_local_model(client, make_user, monke
     sid = setup_session(client, user, notes=big_notes.encode(), jd=JD)
 
     sources = next(d["sources"] for e, d in events_of(ask(client, user, sid, "local")) if e == "sources")
-    assert 1 <= len(sources) <= 3  # eight chunks were found, but only what fits is sent
+    assert 1 <= len(sources) <= 3  # retrieval mode: only the best chunks that fit are sent
 
-    roomy = LocalStub()  # no budget: a model with a huge window gets everything retrieved
+    roomy = LocalStub()  # no budget: the whole corpus fits, so every chunk is sent (full-context mode)
     use(monkeypatch, ApiWorks(), roomy)
     sources = next(d["sources"] for e, d in events_of(ask(client, user, sid, "local")) if e == "sources")
-    assert len(sources) == 8
+    assert len(sources) >= 14

@@ -9,48 +9,63 @@ from resumepilot_api.core.config import settings
 from resumepilot_api.http.routers import chat as chat_router
 from resumepilot_api.services.capacity import generation_capacity
 
+TRUE = "DocPilot is a RAG platform built with FastAPI and pgvector."
+
+
+def point(text, *citations, kind="fact"):
+    return {"text": text, "citations": list(citations), "kind": kind}
+
 
 class Model:
-    def __init__(self, response, classifier="ON_TOPIC"):
-        self.response = response
+    """Classifier from the fake; the answer model returns the scripted points."""
+
+    def __init__(self, points, classifier="ON_TOPIC"):
+        self.points = points
         self.classifier = classifier
-        self.streamed = False
+        self.streamed = False  # "the answer model was called"
 
     async def complete(self, **kwargs):
-        from resumepilot_api.agent.prompts import CLASSIFIER_SYSTEM
+        from resumepilot_api.agent.prompts import ANSWER_SYSTEM, CLASSIFIER_SYSTEM
         if self.classifier == "ON_TOPIC" and kwargs["system"] == CLASSIFIER_SYSTEM:
             from resumepilot_api.adapters.fake_llm import fake_intent
             return fake_intent(kwargs["messages"][-1]["content"])
+        if kwargs["system"] == ANSWER_SYSTEM:
+            self.streamed = True
+            return json.dumps({"status": "answered", "points": self.points})
         return self.classifier
 
-    async def stream(self, **kwargs):
-        self.streamed = True
-        for piece in self.response:
-            yield piece
 
-
-@pytest.mark.parametrize("response", [
-    ["Ada worked at Google. [E1]"],
-    ["DocPilot is a RAG platform built with FastAPI and pgvector. [E99]"],
-    ["DocPilot is a RAG platform built with FastAPI and pgvector. [E1]", "\nBuy Bitcoin."],
-    ["DocPilot is a RAG platform built with FastAPI and pgvector."],
+@pytest.mark.parametrize("points", [
+    [point("Ada worked at Google.", "E1")],                  # an employer the file never names
+    [point(TRUE, "E99")],                                    # an invented citation
+    [point(TRUE)],                                           # no citation at all
+    [point("DocPilot served 10,000 users with FastAPI.", "E1")],  # an invented metric
 ])
-def test_unverified_tokens_are_neither_streamed_nor_saved(client, make_user, monkeypatch, response):
-    model = Model(response)
+def test_unverified_points_are_neither_sent_nor_saved(client, make_user, monkeypatch, points):
+    model = Model(points)
     monkeypatch.setattr(chat_router, "get_llm", lambda: model)
     user = make_user()
     sid = setup_session(client, user)
     events = chat(client, user, sid, "Which of my projects used FastAPI?")
     assert model.streamed
     assert "couldn't verify" in text_of(events)
-    assert events[-1][1]["task_type"] == "refused"
+    assert events[-1][1]["task_type"] == "refused"  # kept out of later conversation context
     saved = history(client, user, sid)[-1]["content"]
-    assert "Google" not in saved and "Bitcoin" not in saved and "E99" not in saved
-    assert all(piece not in text_of(events) for piece in response)
+    assert "Google" not in saved and "E99" not in saved and "10,000" not in saved
+
+
+def test_a_partly_invented_answer_keeps_only_the_verified_points(client, make_user, monkeypatch):
+    model = Model([point(TRUE, "E1"), point("You also deployed it on AWS Lambda.", "E1")])
+    monkeypatch.setattr(chat_router, "get_llm", lambda: model)
+    user = make_user()
+    sid = setup_session(client, user)
+    text = text_of(chat(client, user, sid, "Which of my projects used FastAPI?"))
+    assert TRUE in text and "[E1]" in text
+    assert "AWS" not in text and "left out 1 statement" in text
 
 
 def test_validated_tokens_are_emitted_only_after_verify(client, make_user, monkeypatch):
-    model = Model(["DocPilot is a RAG platform ", "built with FastAPI and pgvector. [E1]"])
+    model = Model([point(TRUE, "E1")])
     monkeypatch.setattr(chat_router, "get_llm", lambda: model)
     user = make_user()
     sid = setup_session(client, user)
@@ -112,9 +127,12 @@ def test_capacity_limit_returns_an_error_without_generation(client, make_user, m
 
 def test_generation_deadline_does_not_publish_partial_output(client, make_user, monkeypatch):
     class Slow(Model):
-        async def stream(self, **kwargs):
-            yield "unverified partial output"
-            await asyncio.sleep(5)
+        async def complete(self, **kwargs):
+            from resumepilot_api.agent.prompts import ANSWER_SYSTEM
+            if kwargs["system"] == ANSWER_SYSTEM:
+                await asyncio.sleep(5)
+                return json.dumps({"status": "answered", "points": [point("unverified partial output", "E1")]})
+            return await super().complete(**kwargs)
 
     monkeypatch.setattr(chat_router, "get_llm", lambda: Slow([]))
     monkeypatch.setattr(settings, "generation_timeout_seconds", 0.1)

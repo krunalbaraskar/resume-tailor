@@ -8,58 +8,83 @@ from resumepilot_api.ports.llm import LLMMessage
 _OFF_TOPIC_WORDS = ("pizza", "football", "capital of", "quantum", "poem", "movie")
 
 
+def _words(text: str) -> set[str]:
+    return set(re.findall(r"[a-z0-9+#]{3,}", text.casefold()))
+
+
 class FakeLLM:
     """Deterministic stand-in for tests and for running without an API key.
 
-    - As a classifier: says OFF_TOPIC when the message contains an obviously unrelated word.
-    - As an answerer: replies with the first line of the evidence it was given, so tests
-      can check *which* of the user's chunks reached the prompt.
+    It speaks every structured contract the app uses, with simple rules instead of judgement:
+    - guard: keyword-based intent (see fake_intent) so tests can drive each graph path.
+    - answers: copies the first line of the source that shares most words with the question,
+      cited, so tests can check *which* of the user's chunks reached the prompt.
+    - gap analysis / ranking / skills: word overlap and "first N" choices.
+    - rewriting returns bullets unchanged; extraction finds nothing.
     """
 
+    supports_json = True
+
     async def complete(
-        self, *, system: str, messages: list[LLMMessage], max_tokens: int, effort: str = "low"
+        self, *, system: str, messages: list[LLMMessage], max_tokens: int, effort: str = "low",
+        json_mode: bool = False, json_schema: dict | None = None,
     ) -> str:
+        return fake_reply(system, messages[-1]["content"])
+
+    @staticmethod
+    def reply(system: str, content: str) -> str:
+        from resumepilot_api.agent import prompts
         from resumepilot_api.services.removal_targets import EXTRACTION_SYSTEM
+
         if system == EXTRACTION_SYSTEM:
-            return json.dumps({"targets": [{"section": "projects", "reference": messages[-1]["content"]}]})
-        from resumepilot_api.agent.prompts import (
-            CLASSIFIER_SYSTEM,
-            ROLE_RANK_SYSTEM,
-            ROLE_REQUIREMENTS_SYSTEM,
-            ROLE_SKILLS_SYSTEM,
-            SKILL_GAP_SYSTEM,
-        )
-        if system == CLASSIFIER_SYSTEM:
-            return fake_intent(messages[-1]["content"])
-        if system == SKILL_GAP_SYSTEM:
-            payload = json.loads(messages[-1]["content"])
+            return json.dumps({"targets": [{"section": "projects", "reference": content}]})
+        if system == prompts.CLASSIFIER_SYSTEM:
+            return fake_intent(content)
+        payload = json.loads(content) if content.lstrip().startswith("{") else {}
+        if system == prompts.ANSWER_SYSTEM:
+            return FakeLLM._answer(payload)
+        if system == prompts.GAP_REQUIREMENTS_SYSTEM:
+            return json.dumps({"requirements": [
+                {"id": s["id"], "label": " ".join(s["text"].split()[:4]), "importance": "must"}
+                for s in payload["statements"][:6]]})
+        if system == prompts.GAP_ASSESS_SYSTEM:
             rows = []
             for requirement in payload["requirements"]:
-                terms = set(re.findall(r"[a-z]{4,}", requirement["quote"].casefold()))
-                found = [fact["id"] for fact in payload["facts"] if terms & set(re.findall(r"[a-z]{4,}", fact["text"].casefold()))]
-                rows.append({"requirement_id": requirement["id"], "status": "documented" if found else "not_documented",
-                             "evidence_ids": found[:2], "missing_terms": []})
+                terms = {w for w in _words(requirement["text"]) if len(w) >= 4}
+                found = [f["id"] for f in payload["facts"] if terms & _words(f["text"])]
+                rows.append({"requirement_id": requirement["id"], "evidence_ids": found[:2],
+                             "status": "documented" if found else "not_documented",
+                             "missing": [], "advice": ""})
             return json.dumps({"assessments": rows})
-        if system == ROLE_REQUIREMENTS_SYSTEM:
-            payload = json.loads(messages[-1]["content"])
+        if system == prompts.REWRITE_SYSTEM:
+            return json.dumps({"bullets": [{"id": b["id"], "text": b["text"]} for b in payload["bullets"]]})
+        if system == prompts.EXTRACT_SYSTEM:
+            return json.dumps({"entries": []})
+        if system == prompts.ROLE_REQUIREMENTS_SYSTEM:
             return json.dumps({"requirements": [payload["jd"][:500]], "project_count": 2})
-        if system == ROLE_RANK_SYSTEM:
-            payload = json.loads(messages[-1]["content"])
+        if system == prompts.ROLE_RANK_SYSTEM:
             return json.dumps({"ranked": [{"entry_id": entry["id"], "bullet_ids": [fact["id"] for fact in entry["bullets"][:3]],
                                           "score": 60} for entry in payload["entries"]]})
-        if system == ROLE_SKILLS_SYSTEM:
-            payload = json.loads(messages[-1]["content"])
+        if system == prompts.ROLE_SKILLS_SYSTEM:
             return json.dumps({"skill_ids": [item["id"] for group in payload["skills"] for item in group["items"]][:12],
                                "achievement_ids": [item["id"] for item in payload["achievements"][:2]]})
-        if "Build a tailored resume for the user" in messages[-1]["content"]:
-            return self._tailor_json(messages[-1]["content"])
-        if system.startswith("You route a message"):
-            # Pick the last-mentioned allowed task (deterministic, lets tests prove the LLM
-            # was consulted: rules alone would pick the FIRST match).
-            allowed = messages[-1]["content"].split("\n", 1)[0].removeprefix("Allowed: ")
-            return allowed.split(", ")[-2] if allowed.count(",") else allowed
-        last = messages[-1]["content"].lower().split("<message>")[-1]
-        return "OFF_TOPIC" if any(w in last for w in _OFF_TOPIC_WORDS) else "ON_TOPIC"
+        if "Build a tailored resume for the user" in content:
+            return FakeLLM._tailor_json(content)
+        return "{}"
+
+    @staticmethod
+    def _answer(payload: dict) -> str:
+        question = _words(payload.get("question", ""))
+        sources = payload.get("sources", [])
+        candidates = [s for s in sources if s["id"] != "JD"] or sources
+        if not candidates:
+            return json.dumps({"status": "not_in_sources", "points": []})
+        best = max(candidates, key=lambda s: len(question & _words(s["text"])))
+        line = next((ln.strip() for ln in best["text"].splitlines() if ln.strip()), "")
+        if not line:
+            return json.dumps({"status": "not_in_sources", "points": []})
+        return json.dumps({"status": "answered",
+                           "points": [{"text": line, "citations": [best["id"]], "kind": "fact"}]})
 
     @staticmethod
     def _tailor_json(prompt: str) -> str:
@@ -73,20 +98,14 @@ class FakeLLM:
     async def stream(
         self, *, system: str, messages: list[LLMMessage], max_tokens: int, effort: str = "medium"
     ) -> AsyncIterator[str]:
-        prompt = messages[-1]["content"]
-        match = re.search(r"<evidence>\s*(.*?)\s*</evidence>", prompt, re.DOTALL)
-        if match and match.group(1):
-            first_block = match.group(1).split("\n\n")[0]
-            lines = first_block.splitlines()
-            citation = re.match(r"\[E\d+\]", lines[0]).group(0)
-            excerpt = unescape(lines[1]) if len(lines) > 1 else ""
-        else:
-            jd = re.search(r"<jd>(.*?)</jd>", prompt, re.DOTALL)
-            excerpt = unescape(jd.group(1).strip().splitlines()[-1]) if jd and jd.group(1).strip() else ""
-            citation = "[JD]"
-        reply = f"{excerpt} {citation}"
+        reply = await self.complete(system=system, messages=messages, max_tokens=max_tokens)
         for word in reply.split(" "):
             yield word + " "
+
+
+def fake_reply(system: str, content: str) -> str:
+    """The fake's answer for any system prompt; test doubles delegate unscripted calls here."""
+    return FakeLLM.reply(system, content)
 
 
 def fake_intent(prompt: str) -> str:
@@ -112,20 +131,11 @@ def fake_intent(prompt: str) -> str:
         off = False
     pages = parse_target_pages(request)
     edit = "fit" if pages else "rebuild" if task == "tailor" else "none"
-    ids = []
-    targets = []
     if any(word in low for word in ("default good", "restore", "complete saved")):
         task, edit, pages = "tailor", "restore", None
     if low.startswith(("remove", "drop", "delete", "leave out")):
-        targets = [{"section": "projects", "reference": request}]
         task, edit = "tailor", "remove"
-        context = data.get("session", "")
-        if isinstance(context, dict):
-            entries = context.get("current_resume_entries", [])
-            ids = [e["id"] for e in entries if e["name"].lower() in low]
-        elif "current_resume_entries: " in context:
-            entries = json.loads(context.split("current_resume_entries: ", 1)[1].split("\n", 1)[0])
-            ids = [e["id"] for e in entries if e["name"].lower() in low]
     if low == "make it shorter":
         task, edit, pages = "tailor", "fit", 1
-    return json.dumps({"allowed": not off,"task": task,"edit": edit,"target_pages": pages,"remove_ids": ids,"remove_targets": targets,"clarification": None})
+    return json.dumps({"allowed": not off, "task": task, "edit": edit, "target_pages": pages,
+                       "clarification": None})

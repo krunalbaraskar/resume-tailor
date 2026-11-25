@@ -21,10 +21,13 @@ from resumepilot_api.services.grounding import (
     contains_skill,
     normalized,
 )
+from resumepilot_api.services.structured import extract_json
 from resumepilot_api.services.tailoring_inventory import TailoringInventory
 
 log = logging.getLogger(__name__)
 MAX_PLAN_TOKENS = 1400  # stays within the local adapter's 1500-token output reserve
+SMALL_MODEL_BUDGET = 40_000  # characters; below this, rank one entry per call
+MAX_ENTRIES_PER_RANK_CALL = 14
 
 
 class RolePlanError(Exception):
@@ -246,7 +249,7 @@ async def _complete(llm, system, payload, *, max_tokens=MAX_PLAN_TOKENS, schema=
     reply = await llm.complete(system=system, messages=[{"role": "user", "content": content}],
                                max_tokens=max_tokens, effort="low", **extra)
     try:
-        return json.loads(reply)
+        return extract_json(reply)
     except (ValueError, TypeError) as exc:
         raise RolePlanError("The model returned invalid selection JSON.") from exc
 
@@ -259,7 +262,7 @@ async def _rank_evidence(llm, catalog, requirements, job_focus, budget):
     the strongest ranked facts globally, using the same JD for every batch.
     """
     overhead = len(prompts.ROLE_RANK_SYSTEM) + len(_json({"job_focus": job_focus, "requirements": requirements, "entries": []})) + 500
-    room = (budget or 24_000) - overhead
+    room = (budget or 40_000) - overhead
     if room < 1500:
         raise RolePlanError("This job description leaves too little context for candidate evidence.")
     units = []
@@ -273,11 +276,13 @@ async def _rank_evidence(llm, catalog, requirements, job_focus, budget):
             card["bullets"].append(fact)
         if card["bullets"]:
             units.append(card)
+    # A small local model (8k-token window) scores one entry per call reliably; given a long
+    # array it copied example IDs or skipped employers. A cloud model compares everything in
+    # one call, which is both better (relative ranking) and ~10x fewer requests.
+    per_batch = 1 if budget and budget < SMALL_MODEL_BUDGET else MAX_ENTRIES_PER_RANK_CALL
     batches, batch = [], []
     for card in units:
-        # A 3B model scores one entry reliably; a long comparative array caused it to
-        # copy example IDs or silently skip employers. Every card is evaluated here.
-        if batch:
+        if batch and (len(batch) >= per_batch or len(_json([*batch, card])) > room):
             batches.append(batch)
             batch = []
         batch.append(card)
@@ -291,7 +296,7 @@ async def _rank_evidence(llm, catalog, requirements, job_focus, budget):
     for batch in batches:
         payload = {"job_focus": job_focus, "requirements": requirements, "entries": batch}
         schema = EvidenceRanking.model_json_schema()
-        schema["properties"]["ranked"].update({"minItems": 1, "maxItems": 1})
+        schema["properties"]["ranked"].update({"minItems": len(batch), "maxItems": len(batch)})
         properties = schema["$defs"]["RankedEntry"]["properties"]
         schema["$defs"]["RankedEntry"]["properties"] = {key: properties[key] for key in ("entry_id", "bullet_ids", "score")}
         properties["entry_id"]["enum"] = [entry["id"] for entry in batch]
