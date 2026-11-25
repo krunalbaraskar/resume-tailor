@@ -1,0 +1,54 @@
+[
+  {
+    "request": "Please squeeze everything onto a single sheet",
+    "intent": {
+      "allowed": true,
+      "task": "tailor",
+      "edit": "fit",
+      "target_pages": 1,
+      "remove_ids": [],
+      "clarification": null
+    },
+    "passed": true
+  },
+  {
+    "request": "Drop the Amazon machine learning competition entry",
+    "intent": {
+      "allowed": true,
+      "task": "tailor",
+      "edit": "remove",
+      "target_pages": null,
+      "remove_ids": [
+        "P1"
+      ],
+      "clarification": null
+    },
+    "passed": true
+  },
+  {
+    "request": "Leave Task API in but drop the Amazon ML challenge",
+    "intent": {
+      "allowed": true,
+      "task": "tailor",
+      "edit": "remove",
+      "target_pages": null,
+      "remove_ids": [
+        "P1"
+      ],
+      "clarification": null
+    },
+    "passed": true
+  },
+  {
+    "request": "Which of my projects used Python?",
+    "intent": {
+      "allowed": true,
+      "task": "qa",
+      "edit": "none",
+      "target_pages": null,
+      "remove_ids": [],
+      "clarification": null
+    },
+    "passed": true
+  }
+]

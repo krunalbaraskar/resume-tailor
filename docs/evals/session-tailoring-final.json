@@ -1,0 +1,20 @@
+{
+  "mode": "apply",
+  "model": "qwen2.5:3b",
+  "passed": true,
+  "version": 9,
+  "pages": 1,
+  "source_entries": 4,
+  "source_bullets": 33,
+  "selected_bullets": 8,
+  "selected_experience": 2,
+  "selected_projects": 2,
+  "selected_skills": 15,
+  "unchanged_identity_and_education": true,
+  "source_owned_metadata_and_bullets": true,
+  "all_original_employers_retained": true,
+  "warnings": [],
+  "repeated_claim_check": true,
+  "display_spacing_check": true,
+  "role_specific_expectations_checked": true
+}

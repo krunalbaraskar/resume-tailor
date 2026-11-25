@@ -1,0 +1,23 @@
+{
+  "checks": [
+    "Real embedding ingestion: ready",
+    "Ollama resume rendered to a real one-page PDF with supported facts",
+    {
+      "question": "Which of my projects used Python?",
+      "answer": "- Task API Built a task management API with Python and FastAPI. [E2]\n- Built a task management API with Python and FastAPI. [E2]"
+    },
+    {
+      "question": "Does the job require Kubernetes?",
+      "answer": "- Backend Developer Python and FastAPI required. Kubernetes preferred. [JD]\n- Python and FastAPI required. Kubernetes preferred. [JD]\n- Kubernetes preferred. [JD]"
+    },
+    "Off-topic coding request refused before retrieval"
+  ],
+  "pdf_text": "Ada Example\nada@example.com\nProjects\nT ask API| Python, FastAPI\n\u2013 Built a task management API with Python and FastAPI.\nSkills\n\u0088 Languages: Python, FastAPI",
+  "warnings": [
+    "Removed experience entry '': not found in your files.",
+    "Restored an original source bullet for 'Task API' after a missing or unsupported rewrite.",
+    "Removed education entry '': not found in your files.",
+    "Removed achievements entry '': not found in your files."
+  ],
+  "passed": true
+}

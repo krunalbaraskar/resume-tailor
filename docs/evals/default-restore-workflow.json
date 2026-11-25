@@ -1,0 +1,22 @@
+{
+  "model": "qwen2.5:3b",
+  "complete_source_version": 10,
+  "restored_version": 14,
+  "restored_pages": 1,
+  "snapshot_tex_and_pdf_identical_to_complete_source": true,
+  "incomplete_versions_excluded": [
+    7,
+    11,
+    12
+  ],
+  "clone_workflow": {
+    "requests": 7,
+    "restore_rounds": 3,
+    "missing_target_did_not_delete_other_entries": true,
+    "repeated_restores_preserved_identical_complete_documents": true,
+    "passed": true
+  },
+  "backend_tests": 343,
+  "frontend_tests": 29,
+  "passed": true
+}

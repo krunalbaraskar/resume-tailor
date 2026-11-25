@@ -19,6 +19,7 @@ export type FileRec = {
   session_id: string;
   filename: string;
   file_type: string;
+  kind: "context" | "base"; // base = the person's own resume (PDF or .tex) to build on
   status: "pending" | "ready" | "failed";
   size_bytes: number;
   error: string | null;
@@ -34,6 +35,8 @@ export type Message = {
 };
 
 export type OutputRec = {
+  usable?: boolean;
+  quality_issue?: string | null;
   id: string;
   session_id: string;
   version: number;
@@ -44,8 +47,14 @@ export type OutputRec = {
 
 export type Source = { label: string; filename: string; section: string | null; page: number | null };
 
+/** Which model answers: auto = the API first, the local model if the API is out of quota. */
+export type LlmChoice = "auto" | "api" | "local";
+export type LlmOption = { id: LlmChoice; label: string; detail: string; available: boolean };
+export type LlmOptions = { default: LlmChoice; options: LlmOption[] };
+
 export type ChatEvent =
   | { event: "status"; data: { stage: string; task_type?: string } }
+  | { event: "model"; data: { label: string } }
   | { event: "sources"; data: { sources: Source[] } }
   | { event: "token"; data: { text: string } }
   | { event: "output"; data: { output_id: string; version: number; has_pdf: boolean; warnings: string[] } }
@@ -160,9 +169,10 @@ export const deleteSession = (id: string) => request<void>(`/sessions/${id}`, { 
 
 export const listFiles = (sessionId: string) => request<FileRec[]>(`/files?session_id=${sessionId}`);
 export const deleteFile = (id: string) => request<void>(`/files/${id}`, { method: "DELETE" });
-export function uploadFile(sessionId: string, file: File) {
+export function uploadFile(sessionId: string, file: File, kind: "context" | "base" = "context") {
   const form = new FormData(); // the browser sets the multipart Content-Type itself
   form.append("session_id", sessionId);
+  form.append("kind", kind);
   form.append("file", file);
   return request<FileRec>("/files", { method: "POST", body: form });
 }
@@ -179,11 +189,13 @@ export async function streamChat(
   content: string,
   onEvent: (event: ChatEvent) => void,
   signal?: AbortSignal,
+  llm?: LlmChoice,
+  baseOutputId?: string,
 ): Promise<void> {
   const res = await ensureOk(
     await fetch(`${API_URL}/messages`, {
       method: "POST",
-      ...json({ session_id: sessionId, content }),
+      ...json({ session_id: sessionId, content, ...(llm ? { llm } : {}), ...(baseOutputId ? { base_output_id: baseOutputId } : {}) }),
       headers: { "Content-Type": "application/json", ...authHeaders() },
       signal,
     }),
@@ -200,6 +212,8 @@ export async function streamChat(
     for (const raw of parsed.events) onEvent(raw as unknown as ChatEvent);
   }
 }
+
+export const getLlmOptions = () => request<LlmOptions>("/llm/options");
 
 // --- outputs -----------------------------------------------------------------------------------------
 

@@ -96,3 +96,8 @@ def test_normal_lines_are_not_headings():
 def test_page_num_is_passed_through():
     secs = split_plain_sections("SKILLS\nPython", page_num=3)
     assert secs[0].page_num == 3
+
+
+def test_source_boundaries_are_preserved_for_fact_verification():
+    source = "Acme Labs\nEngineer\n2021-2022\nBuilt an API.\n\nBeta Systems\nIntern\n2020-2021"
+    assert chunk_sections([Section("Experience", source)])[0].content == source

@@ -115,16 +115,78 @@ def test_unsupported_skills_tech_and_contacts_are_removed():
     assert "Rust" in text and "Kubernetes" in text and "+1 000" in text
 
 
+def test_matching_uses_whole_words_not_substrings():
+    resume = Resume.model_validate(
+        {"skills": [{"label": "Languages", "items": ["Java", "JavaScript", "Script"]}]}
+    )
+    source = "Built a dashboard in JavaScript.\n\nUsed Python for data cleaning."
+    kept = check_facts(resume, source).resume.skills[0].items
+    assert kept == ["JavaScript"]  # "Java" is not in the files; it only sits inside "JavaScript"
+
+
+def test_multiword_skills_match_when_their_words_share_a_paragraph():
+    resume = Resume.model_validate(
+        {
+            "skills": [
+                {
+                    "label": "Tools",
+                    "items": ["RESTful APIs", "AWS S3", "Data Structures & Algorithms"],
+                }
+            ]
+        }
+    )
+    source = (
+        "Developed custom REST APIs for intake and state reports.\n\n"
+        "Provisioned AWS EC2 instances and used S3 for artifact storage.\n\n"
+        "Studied data structures and algorithms in coursework."
+    )
+    kept = check_facts(resume, source).resume.skills[0].items
+    assert kept == ["RESTful APIs", "AWS S3", "Data Structures & Algorithms"]
+    # ...but the words scattered over DIFFERENT paragraphs are not enough:
+    scattered = check_facts(
+        Resume.model_validate({"skills": [{"label": "T", "items": ["Machine Learning"]}]}),
+        "A machine was moved.\n\nLearning to cook.",
+    )
+    assert scattered.resume.skills == []
+
+
+def test_the_resume_builder_is_not_told_to_be_brief():
+    from resumepilot_api.agent import prompts
+
+    assert "be brief" in prompts.SYSTEM_PROMPT  # the chat is
+    assert "brief" not in prompts.TAILOR_SYSTEM_PROMPT.replace("Do not be brief", "")
+    assert "do not shorten" in prompts.TAILOR_SYSTEM_PROMPT and "request always wins" in prompts.TAILOR_SYSTEM_PROMPT
+    # ...and its own prompt asks for completeness rather than a page limit.
+    prompt = prompts.tailor_prompt("jd", [], "make resume")
+    assert "Page length is not a constraint" in prompt and "at most 4 bullets" not in prompt
+
+
+async def test_tailoring_uses_the_resume_system_prompt():
+    from resumepilot_api.agent import prompts
+
+    seen = []
+
+    class Spy:
+        async def complete(self, *, system, messages, max_tokens, effort="low"):
+            seen.append((system, max_tokens))
+            return json.dumps({"header": {"name": "Ada"}})
+
+    await generate_resume(Spy(), "jd", [], "make resume")
+    assert seen == [(prompts.TAILOR_SYSTEM_PROMPT, 8000)]
+
+
 def test_unsupported_links_are_removed():
-    resume = Resume.model_validate({"projects": [{"name": "X", "url": "https://evil.example/x"}]})
+    resume = Resume.model_validate({"projects": [{"name": "DocPilot", "url": "https://evil.example/x"}]})
     assert check_facts(resume, SOURCE).resume.projects[0].url == ""
 
 
-def test_invented_numbers_are_flagged_but_real_ones_are_not():
+def test_invented_numbers_are_removed_but_exact_source_claims_survive():
     resume = Resume.model_validate(
-        {"projects": [{"name": "DocPilot", "bullets": ["Cut latency by 40%", "Served 10,000 users"]}]}
+        {"projects": [{"name": "DocPilot", "bullets": ["Cut latency by 40%.", "Served 10,000 users"]}]}
     )
-    warnings = check_facts(resume, SOURCE).warnings
+    checked = check_facts(resume, SOURCE)
+    assert checked.resume.projects[0].bullets == ["Cut latency by 40%."]
+    warnings = checked.warnings
     assert any("10,000" in w for w in warnings)
     assert not any("40%" in w for w in warnings)
 

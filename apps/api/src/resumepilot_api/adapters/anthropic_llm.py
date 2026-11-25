@@ -3,7 +3,7 @@ from typing import Any
 
 import anthropic
 
-from resumepilot_api.ports.llm import LLMError, LLMMessage, LLMRefusedError
+from resumepilot_api.ports.llm import LLMError, LLMMessage, LLMRefusedError, used_model
 
 
 class AnthropicLLM:
@@ -57,6 +57,7 @@ class AnthropicLLM:
             raise LLMError(str(exc)) from exc
         if response.stop_reason == "refusal":
             raise LLMRefusedError("The model declined this request.")
+        used_model.set(f"Claude · {self._model}")
         return "".join(b.text for b in response.content if b.type == "text")
 
     async def stream(
@@ -67,6 +68,7 @@ class AnthropicLLM:
                 **self._request(system, messages, max_tokens, effort)
             ) as stream:
                 async for text in stream.text_stream:
+                    used_model.set(f"Claude · {self._model}")
                     yield text
                 final = await stream.get_final_message()
         except anthropic.APIError as exc:

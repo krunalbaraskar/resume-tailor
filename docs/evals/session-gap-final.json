@@ -1,0 +1,17 @@
+{
+  "model": "qwen2.5:3b",
+  "passed": true,
+  "elapsed_seconds": 100.57,
+  "failures": [],
+  "all_ready_sources": 6,
+  "documented_python_sql_flask": true,
+  "similar_backend_framework_recognized": true,
+  "datadog_preparation_topic": true,
+  "unrelated_awards_not_used_for_preparation": true,
+  "resume_versions_unchanged": true,
+  "max_concurrent_generations": 1,
+  "dsa_coursework_recognized": true,
+  "oop_remains_partial_gap": true,
+  "git_and_basic_testing_documented": true,
+  "frontend_html_css_review_react_recognized": true
+}

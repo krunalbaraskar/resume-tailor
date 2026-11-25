@@ -226,7 +226,30 @@ label { font-weight: 500; font-size: 12.5px; }
 .bubble.user { align-self: flex-end; background: var(--fg); color: #fff; border-bottom-right-radius: 4px; }
 .bubble.assistant { align-self: flex-start; background: #f3f3f3; border-bottom-left-radius: 4px; }
 .bubble.failed { background: var(--bad-bg); color: var(--danger); }
+.bubble .btn.retry { margin-top: 8px; min-height: 28px; padding: 3px 12px; color: var(--fg); }
 .bubble .text { white-space: pre-wrap; }
+/* formatted assistant replies */
+.md p { margin: 0 0 8px; }
+.md > :last-child { margin-bottom: 0; }
+.md ul, .md ol { margin: 0 0 8px; padding-left: 18px; }
+.md li { margin: 2px 0; }
+.md-label { font-weight: 600; margin-top: 10px !important; }
+.md > .md-label:first-child { margin-top: 0 !important; }
+.md code { font-size: 0.92em; background: #e8e8e8; border-radius: 4px; padding: 1px 5px; }
+.md pre { margin: 0 0 8px; padding: 8px 10px; background: #e8e8e8; border-radius: 6px; overflow-x: auto; font-size: 12px; }
+.cite {
+  display: inline-block; font-size: 10.5px; font-weight: 600; line-height: 1.5; color: #4a4a4a;
+  background: #e2e2e2; border-radius: 4px; padding: 0 5px; margin: 0 1px; vertical-align: baseline;
+}
+.model-tag { margin-top: 6px; font-size: 11px; color: var(--faint); }
+.model-picker { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; font-size: 12px; color: var(--muted); min-width: 0; }
+.model-picker label { font-weight: 500; font-size: 12px; }
+.model-picker select {
+  width: auto; padding: 5px 26px 5px 9px; min-height: 32px; border-radius: 6px; font-size: 12.5px; font-weight: 500; cursor: pointer;
+}
+.model-picker select:disabled { opacity: 0.55; cursor: not-allowed; }
+.model-hint { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 24ch; }
+@media (max-width: 899px) { .model-hint { display: none; } }
 .stage { color: var(--muted); font-style: italic; }
 .cursor { display: inline-block; width: 6px; height: 1em; background: var(--muted); margin-left: 2px; vertical-align: text-bottom; animation: blink 1s steps(2) infinite; }
 @keyframes blink { 50% { opacity: 0; } }
@@ -264,6 +287,80 @@ label { font-weight: 500; font-size: 12.5px; }
 .brand-name { font-weight: 700; font-size: 18px; letter-spacing: -0.01em; }
 .auth-card h1 { font-size: 24px; }
 .auth-card .meta { margin: 0 0 10px; }
+
+/* ---------- setup stage: the "start tailoring" block ---------- */
+.start-block { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; }
+.ready-list { list-style: none; padding: 0; margin: 0; display: flex; flex-wrap: wrap; gap: 6px 20px; color: var(--muted); font-size: 12.5px; }
+.ready-list li { display: inline-flex; align-items: center; gap: 6px; }
+.ready-list li.done { color: var(--green-fg); font-weight: 500; }
+.ready-list .dot { width: 13px; height: 13px; border-radius: 50%; border: 1.5px solid var(--line-strong); display: inline-block; }
+.ready-list .opt { color: var(--faint); }
+.btn.big { min-height: 44px; padding: 0 22px; font-size: 14px; border-radius: 8px; gap: 10px; }
+
+.tab { background: none; border: 0; border-radius: 8px; padding: 7px 14px; cursor: pointer; color: var(--muted); font-weight: 500; }
+.tab.active { background: var(--active); color: var(--fg); }
+
+/* ---------- tailor workspace: chat on the left, the resume on the right (40% of the screen) ---------- */
+.page-wide { height: calc(100vh - 72px); display: flex; flex-direction: column; overflow: hidden; }
+.pane-tabs { display: none; padding: 8px 16px; border-bottom: 1px solid var(--line); gap: 6px; }
+.tailor-grid { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 40vw; }
+.tailor-left { display: flex; flex-direction: column; gap: 12px; min-width: 0; min-height: 0; padding: 18px 24px 20px; }
+.tl-head { display: flex; flex-direction: column; gap: 8px; }
+.tl-title { font-size: 20px; line-height: 1.25; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.back-link {
+  align-self: flex-start; display: inline-flex; align-items: center; gap: 6px; background: none; border: 0;
+  color: var(--muted); cursor: pointer; padding: 2px 0; font-size: 12.5px; font-weight: 500;
+}
+.back-link:hover:not(:disabled) { color: var(--fg); }
+.back-link:disabled { opacity: 0.5; cursor: not-allowed; }
+.tailor-left .actions { margin-bottom: 0; }
+.chat { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; border: 1px solid var(--line); border-radius: 14px; padding: 12px; }
+.chat .messages { flex: 1; height: auto; min-height: 0; }
+
+.tailor-right { min-width: 0; min-height: 0; border-left: 1px solid var(--line); background: #fafafa; display: flex; flex-direction: column; }
+.resume-panel { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.rp-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; padding: 14px 16px 10px; }
+.rp-head h2 { margin: 0; font-size: 15px; }
+.rp-actions { display: flex; gap: 8px; margin-left: auto; }
+.rp-pad { padding: 0 16px; }
+.rp-preview { flex: 1; min-height: 0; padding: 0 16px 8px; display: flex; }
+.rp-preview .pdf { flex: 1; height: 100%; min-height: 0; }
+.rp-state { margin: auto; text-align: center; color: var(--muted); display: flex; flex-direction: column; align-items: center; gap: 6px; max-width: 34ch; padding: 24px; }
+.rp-state strong { color: var(--fg); font-size: 14px; }
+.rp-foot { margin: 0; padding: 4px 16px 10px; font-size: 11.5px; color: var(--faint); }
+.spinner { width: 22px; height: 22px; border-radius: 50%; border: 2.5px solid var(--line-strong); border-top-color: var(--fg); animation: spin 0.8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 3s; } }
+
+/* ---------- review bar: removed skills in one horizontal row ---------- */
+.review { margin: 0 16px 10px; }
+.review-bar {
+  display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 5px 10px; border-radius: 8px;
+  background: var(--warn-bg); color: var(--warn-fg);
+}
+.review-bar > svg { flex: none; }
+.review-label { flex: none; font-weight: 600; font-size: 12px; white-space: nowrap; }
+.review-chips {
+  flex: 1; min-width: 0; display: flex; gap: 6px; overflow-x: auto; white-space: nowrap; padding: 3px 0; scrollbar-width: none;
+  /* fade the right edge: the row scrolls sideways */
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
+  mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
+}
+.rchip { flex: none; background: rgba(255, 255, 255, 0.7); border: 1px solid rgba(0, 0, 0, 0.1); border-radius: 999px; padding: 1px 9px; font-size: 11.5px; font-weight: 500; }
+.review-more {
+  flex: none; display: inline-flex; align-items: center; gap: 4px; background: rgba(255, 255, 255, 0.7);
+  border: 1px solid rgba(0, 0, 0, 0.1); border-radius: 6px; padding: 2px 8px; cursor: pointer; font-size: 11.5px; font-weight: 600; color: inherit;
+}
+.review-more:hover { background: #fff; }
+.review-notes { margin: 6px 0 0; padding: 8px 12px 8px 28px; background: var(--warn-bg); color: var(--warn-fg); border-radius: 8px; font-size: 12px; display: flex; flex-direction: column; gap: 4px; }
+
+/* narrow screens: chat and resume become two tabs */
+@media (max-width: 1099px) {
+  .tailor-grid { grid-template-columns: minmax(0, 1fr); }
+  .pane-tabs { display: flex; }
+  .pane-hidden { display: none; }
+  .tailor-right { border-left: 0; }
+}
 
 /* ---------- narrow screens: the sidebar becomes a strip ---------- */
 @media (max-width: 899px) {

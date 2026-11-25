@@ -77,6 +77,9 @@ class UploadedFile(Base):
     filename: Mapped[str] = mapped_column(String(500))  # display only, never a path
     content_hash: Mapped[str] = mapped_column(String(64))  # SHA-256 hex
     file_type: Mapped[str] = mapped_column(String(10))  # tex | pdf | md | txt | docx
+    # context = project notes etc.; base = the person's own resume (pdf or tex), which the
+    # tailored resume is built on top of. Both are searchable context; one base per session.
+    kind: Mapped[str] = mapped_column(String(10), default="context", server_default="context")
     status: Mapped[str] = mapped_column(String(10), default="pending")  # pending|ready|failed
     size_bytes: Mapped[int] = mapped_column(Integer, server_default="0")
     error: Mapped[str | None] = mapped_column(Text)  # why parsing failed, shown to the user
@@ -118,6 +121,9 @@ class Output(Base):
     version: Mapped[int] = mapped_column(Integer)  # 1, 2, 3... per session
     tex: Mapped[str] = mapped_column(Text)
     pdf: Mapped[bytes | None] = mapped_column(LargeBinary)  # None if no compiler / it failed
+    # The structured resume this version was rendered from. The next request ("make it one
+    # page", "add my internship") is applied on top of it. None for versions made before this.
+    resume: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     warnings: Mapped[list[str]] = mapped_column(JSONB, default=list)
     created_at: Mapped[datetime] = _created_at()
 

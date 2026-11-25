@@ -4,10 +4,19 @@ The model never writes LaTeX. It fills in this shape; our code turns it into LaT
 That makes the output predictable, escapable and checkable.
 """
 
-from pydantic import BaseModel, Field
+from typing import Annotated
+
+from pydantic import BaseModel, ConfigDict, Field
+
+Bullet = Annotated[str, Field(max_length=1000)]
+Skill = Annotated[str, Field(max_length=120)]
 
 
-class Header(BaseModel):
+class ResumeModel(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class Header(ResumeModel):
     name: str = Field(default="", max_length=120)
     phone: str = Field(default="", max_length=40)
     email: str = Field(default="", max_length=200)
@@ -15,45 +24,45 @@ class Header(BaseModel):
     github: str = Field(default="", max_length=300)
 
 
-class Education(BaseModel):
+class Education(ResumeModel):
     institution: str = Field(max_length=200)
     location: str = Field(default="", max_length=120)
     degree: str = Field(default="", max_length=200)
     dates: str = Field(default="", max_length=60)
 
 
-class Experience(BaseModel):
+class Experience(ResumeModel):
     company: str = Field(max_length=200)
     url: str = Field(default="", max_length=300)
     location: str = Field(default="", max_length=120)
     title: str = Field(default="", max_length=200)
     dates: str = Field(default="", max_length=60)
-    bullets: list[str] = Field(default_factory=list, max_length=6)
+    bullets: list[Bullet] = Field(default_factory=list, max_length=10)
 
 
-class Project(BaseModel):
+class Project(ResumeModel):
     name: str = Field(max_length=200)
     url: str = Field(default="", max_length=300)
-    tech: list[str] = Field(default_factory=list, max_length=15)
+    tech: list[Skill] = Field(default_factory=list, max_length=25)
     year: str = Field(default="", max_length=30)
-    bullets: list[str] = Field(default_factory=list, max_length=6)
+    bullets: list[Bullet] = Field(default_factory=list, max_length=10)
 
 
-class SkillGroup(BaseModel):
+class SkillGroup(ResumeModel):
     label: str = Field(max_length=60)  # e.g. "Languages"
-    items: list[str] = Field(default_factory=list, max_length=30)
+    items: list[Skill] = Field(default_factory=list, max_length=40)
 
 
-class Achievement(BaseModel):
+class Achievement(ResumeModel):
     title: str = Field(max_length=200)
     description: str = Field(default="", max_length=400)
     date: str = Field(default="", max_length=40)
 
 
-class Resume(BaseModel):
+class Resume(ResumeModel):
     header: Header = Field(default_factory=Header)
-    education: list[Education] = Field(default_factory=list, max_length=6)
-    experience: list[Experience] = Field(default_factory=list, max_length=8)
-    projects: list[Project] = Field(default_factory=list, max_length=8)
-    skills: list[SkillGroup] = Field(default_factory=list, max_length=8)
-    achievements: list[Achievement] = Field(default_factory=list, max_length=8)
+    education: list[Education] = Field(default_factory=list, max_length=8)
+    experience: list[Experience] = Field(default_factory=list, max_length=12)
+    projects: list[Project] = Field(default_factory=list, max_length=12)
+    skills: list[SkillGroup] = Field(default_factory=list, max_length=10)
+    achievements: list[Achievement] = Field(default_factory=list, max_length=12)

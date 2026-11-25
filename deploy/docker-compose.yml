@@ -32,6 +32,8 @@ services:
       DATABASE_URL: postgresql+psycopg://resumepilot:resumepilot@db:5432/resumepilot
       COMPILER_PROVIDER: pdflatex
       STORAGE_DIR: /data/storage
+    extra_hosts:
+      - "host.docker.internal:host-gateway" # lets the container reach Ollama running on your computer
     ports:
       - "8000:8000"
     volumes:

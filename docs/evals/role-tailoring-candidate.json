@@ -1,0 +1,274 @@
+{
+  "phase": "candidate",
+  "model_choice": "local",
+  "request": "Build a one-page resume for this job. Select the two strongest projects and choose the most relevant bullets; omit weaker projects.",
+  "cases": [
+    {
+      "passed": true,
+      "failures": [],
+      "pages": 1,
+      "projects": [
+        "Medical Vision Pipeline",
+        "Product Ranking Model"
+      ],
+      "skills": [
+        "PyTorch",
+        "OpenCV",
+        "Vision Transformers",
+        "Scikit-learn",
+        "Pandas",
+        "Python"
+      ],
+      "project_bullets": {
+        "Medical Vision Pipeline": [
+          "Trained a Vision Transformer in PyTorch on 10,662 medical images, achieving 81.66% accuracy and 90.18% recall.",
+          "Applied OpenCV preprocessing, transfer learning and Focal Loss to evaluate 15 disease categories."
+        ],
+        "Product Ranking Model": [
+          "Built a PyTorch recommendation model using collaborative filtering on 80,000 interactions, improving NDCG by 18%.",
+          "Evaluated ranking performance with held-out data using Scikit-learn and Pandas."
+        ]
+      },
+      "work_bullets": [
+        "Trained a PyTorch image classification model on 12,000 images, improving recall from 82% to 91%.",
+        "Documented team onboarding procedures and reviewed internal support tickets."
+      ],
+      "profile": "ml",
+      "elapsed_seconds": 8.56,
+      "status_stages": [
+        "guard",
+        "route",
+        "retrieve",
+        "generate",
+        "verify",
+        "compile"
+      ],
+      "negative_repository_and_planned_context_checked": true,
+      "warnings": [],
+      "retarget_existing_session": {
+        "passed": true,
+        "failures": [],
+        "pages": 1,
+        "projects": [
+          "Task Service API",
+          "Event Delivery Service"
+        ],
+        "skills": [
+          "FastAPI",
+          "PostgreSQL",
+          "Redis",
+          "Docker",
+          "REST APIs",
+          "Python"
+        ],
+        "project_bullets": {
+          "Task Service API": [
+            "Built a FastAPI REST service with PostgreSQL transactions, JWT authentication and request validation.",
+            "Implemented Redis caching and integration tests, sustaining 1,200 requests per second at 95 ms p95 latency."
+          ],
+          "Event Delivery Service": [
+            "Developed an asynchronous Python webhook service with retry queues, idempotency keys and PostgreSQL persistence.",
+            "Containerized the service with Docker and tested recovery from failed deliveries across 20,000 events."
+          ]
+        },
+        "work_bullets": [
+          "Built FastAPI services with PostgreSQL and Redis caching, reducing API response time by 35%.",
+          "Added unit tests and Docker deployment checks for Python services."
+        ]
+      },
+      "edit_preserved_unrelated_content": true,
+      "edit_pdf_pages": 1
+    },
+    {
+      "passed": true,
+      "failures": [],
+      "pages": 1,
+      "projects": [
+        "Task Service API",
+        "Event Delivery Service"
+      ],
+      "skills": [
+        "FastAPI",
+        "PostgreSQL",
+        "Redis",
+        "Docker",
+        "REST APIs",
+        "Python",
+        "dbt",
+        "Airflow",
+        "BigQuery"
+      ],
+      "project_bullets": {
+        "Task Service API": [
+          "Built a FastAPI REST service with PostgreSQL transactions, JWT authentication and request validation.",
+          "Implemented Redis caching and integration tests, sustaining 1,200 requests per second at 95 ms p95 latency."
+        ],
+        "Event Delivery Service": [
+          "Developed an asynchronous Python webhook service with retry queues, idempotency keys and PostgreSQL persistence.",
+          "Containerized the service with Docker and tested recovery from failed deliveries across 20,000 events."
+        ]
+      },
+      "work_bullets": [
+        "Built FastAPI services with PostgreSQL and Redis caching, reducing API response time by 35%.",
+        "Developed dbt models and Airflow schedules for BigQuery analytics, processing 2 million events daily."
+      ],
+      "profile": "backend",
+      "elapsed_seconds": 8.97,
+      "status_stages": [
+        "guard",
+        "route",
+        "retrieve",
+        "generate",
+        "verify",
+        "compile"
+      ],
+      "negative_repository_and_planned_context_checked": true,
+      "warnings": [],
+      "edit_preserved_unrelated_content": true,
+      "edit_pdf_pages": 1
+    },
+    {
+      "passed": true,
+      "failures": [],
+      "pages": 1,
+      "projects": [
+        "Analytics Warehouse",
+        "Streaming Data Monitor"
+      ],
+      "skills": [
+        "dbt",
+        "Airflow",
+        "BigQuery",
+        "Pub/Sub",
+        "SQL",
+        "Python"
+      ],
+      "project_bullets": {
+        "Analytics Warehouse": [
+          "Built incremental dbt models in BigQuery for 5 million sales rows, reducing query costs by 28%.",
+          "Scheduled daily ELT workflows in Airflow with schema tests and freshness checks."
+        ],
+        "Streaming Data Monitor": [
+          "Processed 400,000 Pub/Sub events per day into BigQuery with Python validation and deduplication.",
+          "Implemented SQL data quality checks and alerts for missing partitions and delayed events."
+        ]
+      },
+      "work_bullets": [
+        "Developed dbt models and Airflow schedules for BigQuery analytics, processing 2 million events daily.",
+        "Documented team onboarding procedures and reviewed internal support tickets."
+      ],
+      "profile": "data",
+      "elapsed_seconds": 8.84,
+      "status_stages": [
+        "guard",
+        "route",
+        "retrieve",
+        "generate",
+        "verify",
+        "compile"
+      ],
+      "negative_repository_and_planned_context_checked": true,
+      "warnings": [],
+      "edit_preserved_unrelated_content": true,
+      "edit_pdf_pages": 1
+    },
+    {
+      "passed": true,
+      "failures": [],
+      "pages": 1,
+      "projects": [
+        "Product Ranking Model",
+        "Medical Vision Pipeline"
+      ],
+      "skills": [
+        "PyTorch",
+        "Scikit-learn",
+        "Pandas",
+        "OpenCV",
+        "Vision Transformers",
+        "Python"
+      ],
+      "project_bullets": {
+        "Product Ranking Model": [
+          "Built a PyTorch recommendation model using collaborative filtering on 80,000 interactions, improving NDCG by 18%.",
+          "Evaluated ranking performance with held-out data using Scikit-learn and Pandas."
+        ],
+        "Medical Vision Pipeline": [
+          "Trained a Vision Transformer in PyTorch on 10,662 medical images, achieving 81.66% accuracy and 90.18% recall.",
+          "Applied OpenCV preprocessing, transfer learning and Focal Loss to evaluate 15 disease categories."
+        ]
+      },
+      "work_bullets": [
+        "Trained a PyTorch image classification model on 12,000 images, improving recall from 82% to 91%.",
+        "Documented team onboarding procedures and reviewed internal support tickets."
+      ],
+      "profile": "late_ml",
+      "elapsed_seconds": 13.36,
+      "status_stages": [
+        "guard",
+        "route",
+        "retrieve",
+        "generate",
+        "verify",
+        "compile"
+      ],
+      "negative_repository_and_planned_context_checked": true,
+      "warnings": [],
+      "edit_preserved_unrelated_content": true,
+      "edit_pdf_pages": 1
+    },
+    {
+      "passed": true,
+      "failures": [],
+      "pages": 1,
+      "projects": [
+        "Task Service API",
+        "Event Delivery Service"
+      ],
+      "skills": [
+        "FastAPI",
+        "PostgreSQL",
+        "Redis",
+        "Docker",
+        "REST APIs",
+        "Python"
+      ],
+      "project_bullets": {
+        "Task Service API": [
+          "Built a FastAPI REST service with PostgreSQL transactions, JWT authentication and request validation.",
+          "Implemented Redis caching and integration tests, sustaining 1,200 requests per second at 95 ms p95 latency."
+        ],
+        "Event Delivery Service": [
+          "Developed an asynchronous Python webhook service with retry queues, idempotency keys and PostgreSQL persistence.",
+          "Containerized the service with Docker and tested recovery from failed deliveries across 20,000 events."
+        ]
+      },
+      "work_bullets": [
+        "Built FastAPI services with PostgreSQL and Redis caching, reducing API response time by 35%.",
+        "Documented team onboarding procedures and reviewed internal support tickets."
+      ],
+      "profile": "long_backend",
+      "elapsed_seconds": 8.98,
+      "status_stages": [
+        "guard",
+        "route",
+        "retrieve",
+        "generate",
+        "verify",
+        "compile"
+      ],
+      "negative_repository_and_planned_context_checked": true,
+      "warnings": [],
+      "edit_preserved_unrelated_content": true,
+      "edit_pdf_pages": 1
+    }
+  ],
+  "passed": true,
+  "different_projects_across_roles": true,
+  "summary": {
+    "profiles": 5,
+    "passed_profiles": 5,
+    "distinct_selected_project_sets": 3,
+    "expected_distinct_project_sets": 3
+  }
+}

@@ -92,14 +92,14 @@ def chunk_sections(
 
     chunks: list[TextChunk] = []
     for section in sections:
-        words = section.text.split()
+        words = list(re.finditer(r"\S+", section.text))
         start = 0
         while words:
             window = words[start : start + size]
             chunks.append(
                 TextChunk(
                     chunk_index=len(chunks),
-                    content=" ".join(window),
+                    content=section.text[window[0].start() : window[-1].end()],
                     section_name=section.name,
                     page_num=section.page_num,
                 )

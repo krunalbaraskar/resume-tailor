@@ -1,0 +1,18 @@
+{
+  "model_choice": "local",
+  "workflow": "build_then_skill_gaps",
+  "passed": true,
+  "build": {
+    "passed": true,
+    "failures": [],
+    "pages": 1,
+    "elapsed_seconds": 6.12
+  },
+  "gap": {
+    "passed": true,
+    "failures": [],
+    "answer": "**Not documented in the reviewed files**\n- Participate in code reviews and daily stand-ups. [JD]\n  Positive evidence is not documented in the reviewed files.\n\n**Partial evidence**\n- Write unit and integration tests. [JD]\n  Evidence: Wrote unit tests for API validation paths. [E1]\n  Evidence: Added 25 unit tests for valid and malformed input. [E1]\n  Still not documented: integration tests.\n\n**Preparation topics**\n- Learn monitoring and alerting with tools such as Datadog. [JD]\n  Positive evidence is not documented in the reviewed files.\n\n**Documented matches**\n- Programming in Python or Java. [JD]\n  Evidence: Python [E1]\n  Evidence: Implemented request validation for Python endpoints, reducing invalid writes by 30%. [E1]\n- Working knowledge of relational databases and SQL (MySQL or Postgres). [JD]\n  Evidence: SQL [E1]\n  Evidence: Built a FastAPI REST API for inventory using PostgreSQL transactions for 500 daily requests. [E1]\n- Exposure to Spring Boot or a similar backend framework. [JD]\n  Evidence: Project: Inventory Service; Technologies: Python, FastAPI, PostgreSQL, Docker [E1]\n  Evidence: Built a FastAPI REST API for inventory using PostgreSQL transactions for 500 daily requests. [E1]\n\nNot documented means the reviewed files do not show it; it does not mean you lack the skill. Learning topics are not assumed to require prior expertise.",
+    "elapsed_seconds": 14.33,
+    "resume_versions_unchanged": true
+  }
+}

@@ -1,0 +1,100 @@
+{
+  "phase": "candidate",
+  "model_choice": "local",
+  "request": "Build a one-page resume for this job. Select the two strongest projects and choose the most relevant bullets; omit weaker projects.",
+  "cases": [
+    {
+      "profile": "ml",
+      "passed": false,
+      "failures": [
+        "No resume output was published"
+      ],
+      "reply": [
+        {
+          "event": "token",
+          "text": "I couldn't interpret that request because the model was unavailable or returned an invalid decision. Please try again."
+        }
+      ]
+    },
+    {
+      "profile": "backend",
+      "passed": false,
+      "failures": [
+        "No resume output was published"
+      ],
+      "reply": [
+        {
+          "event": "error",
+          "message": "The model couldn't produce a valid role-specific selection. No new resume was saved."
+        }
+      ]
+    },
+    {
+      "profile": "data",
+      "passed": false,
+      "failures": [
+        "No resume output was published"
+      ],
+      "reply": [
+        {
+          "event": "token",
+          "text": "I couldn't interpret that request because the model was unavailable or returned an invalid decision. Please try again."
+        }
+      ]
+    },
+    {
+      "passed": true,
+      "failures": [],
+      "pages": 1,
+      "projects": [
+        "Product Ranking Model",
+        "Medical Vision Pipeline"
+      ],
+      "skills": [
+        "PyTorch",
+        "OpenCV",
+        "Vision Transformers",
+        "Scikit-learn",
+        "Pandas",
+        "BigQuery",
+        "Python"
+      ],
+      "project_bullets": {
+        "Product Ranking Model": [
+          "Evaluated ranking performance with held-out data using Scikit-learn and Pandas.",
+          "Built a PyTorch recommendation model using collaborative filtering on 80,000 interactions, improving NDCG by 18%."
+        ],
+        "Medical Vision Pipeline": [
+          "Trained a Vision Transformer in PyTorch on 10,662 medical images, achieving 81.66% accuracy and 90.18% recall.",
+          "Applied OpenCV preprocessing, transfer learning and Focal Loss to evaluate 15 disease categories."
+        ]
+      },
+      "work_bullets": [
+        "Trained a PyTorch image classification model on 12,000 images, improving recall from 82% to 91%.",
+        "Developed dbt models and Airflow schedules for BigQuery analytics, processing 2 million events daily."
+      ],
+      "profile": "late_ml",
+      "elapsed_seconds": 13.74,
+      "status_stages": [
+        "guard",
+        "route",
+        "retrieve",
+        "generate",
+        "verify",
+        "compile"
+      ],
+      "negative_repository_and_planned_context_checked": true,
+      "warnings": [],
+      "edit_preserved_unrelated_content": true,
+      "edit_pdf_pages": 1
+    }
+  ],
+  "passed": false,
+  "different_projects_across_roles": false,
+  "summary": {
+    "profiles": 4,
+    "passed_profiles": 1,
+    "distinct_selected_project_sets": 1,
+    "expected_distinct_project_sets": 3
+  }
+}

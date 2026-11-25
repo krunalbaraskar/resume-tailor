@@ -37,14 +37,24 @@ services:
       LLM_PROVIDER: ${LLM_PROVIDER:-auto}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.6-flash}
+      GEMINI_FALLBACK_MODELS: ${GEMINI_FALLBACK_MODELS:-}
+      LLM_MODE: ${LLM_MODE:-auto}
+      MAX_CONCURRENT_GENERATIONS: ${MAX_CONCURRENT_GENERATIONS:-4}
+      GENERATION_TIMEOUT_SECONDS: ${GENERATION_TIMEOUT_SECONDS:-360}
+      LOCAL_LLM_BASE_URL: ${LOCAL_LLM_BASE_URL:-http://localhost:11434}
+      LOCAL_LLM_MODEL: ${LOCAL_LLM_MODEL:-}
+      LOCAL_LLM_API: ${LOCAL_LLM_API:-ollama}
+      LOCAL_LLM_NUM_CTX: ${LOCAL_LLM_NUM_CTX:-8192}
       GEMINI_THINKING_LEVEL: ${GEMINI_THINKING_LEVEL:-minimal}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       ANTHROPIC_MODEL: ${ANTHROPIC_MODEL:-claude-sonnet-5-5}
+    extra_hosts:
+      - "host.docker.internal:host-gateway" # to reach a local model on the server itself
     volumes:
       - apidata:/data
       - hfcache:/home/app/.cache/huggingface # embedding model, downloaded once
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8000/health')"]
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8000/ready')"]
       interval: 10s
       timeout: 5s
       retries: 12

@@ -1,4 +1,4 @@
-﻿"""Building blocks for a chat turn: saving replies, fixed replies, prompt choice, tailoring.
+"""Building blocks for a chat turn: saving replies, fixed replies, prompt choice, tailoring.
 
 The order of steps (guard -> route -> retrieve -> generate) lives in `agent/graph.py`.
 Everything here yields (event_name, data) pairs, which the HTTP layer turns into
@@ -6,13 +6,20 @@ Server-Sent Events. Each function opens its own short-lived DB sessions (never o
 open for the whole stream), because the model can take many seconds to answer.
 """
 
+import json
 import logging
 import uuid
 from collections.abc import AsyncIterator
 
 from sqlalchemy import func, select
 
-from resumepilot_api.adapters.orm import Chunk, Message, Output
+from resumepilot_api.adapters.orm import (
+    Chunk,
+    Message,
+    Output,
+    ResumeSession,
+    UploadedFile,
+)
 from resumepilot_api.agent import prompts
 from resumepilot_api.core.db import SessionLocal
 from resumepilot_api.domain.latex_render import (
@@ -20,15 +27,46 @@ from resumepilot_api.domain.latex_render import (
     render_tex,
     split_preamble,
 )
+from resumepilot_api.domain.saved_resume import SavedResumeError, output_resume
 from resumepilot_api.ports.compiler import CompileError, CompilerPort
 from resumepilot_api.ports.embedder import EmbedderPort
-from resumepilot_api.ports.llm import LLMError, LLMMessage, LLMPort, LLMRefusedError
+from resumepilot_api.ports.llm import (
+    LLMBusyError,
+    LLMError,
+    LLMMessage,
+    LLMPort,
+    LLMQuotaError,
+    LLMRefusedError,
+    used_model,
+)
+from resumepilot_api.services.context_budget import TAILOR_PROMPT_OVERHEAD, fit_evidence
+from resumepilot_api.services.draft_quality import incomplete_reason
+from resumepilot_api.services.guard import RequestIntent
+from resumepilot_api.services.parsing import ParseError
+from resumepilot_api.services.removal_targets import extract_targets, resolve_targets
+from resumepilot_api.services.resume_edits import (
+    EditError,
+    apply_selection_edit,
+    assert_fit_preserves_entries,
+    assert_preserved_content,
+    trim_to_limit_step,
+)
+from resumepilot_api.services.resume_import import (
+    import_uploaded_resume,
+)
 from resumepilot_api.services.retrieval import retrieve
+from resumepilot_api.services.role_tailoring import RolePlanError, select_for_role
+from resumepilot_api.services.source_documents import original_source_text
 from resumepilot_api.services.tailoring import (
     TailorError,
     check_facts,
+    count_pages,
     extract_links,
     generate_resume,
+)
+from resumepilot_api.services.tailoring_inventory import (
+    build_inventory,
+    load_source_documents,
 )
 
 log = logging.getLogger(__name__)
@@ -87,14 +125,17 @@ async def recent_history(db, user_id: uuid.UUID, session_id: uuid.UUID) -> list[
 
 def build_prompt(task: str, question: str, jd: str | None, evidence) -> tuple[str, int]:
     """Returns (user prompt, max output tokens)."""
+    # The prompts ask for short answers; these caps are a hard backstop behind that request.
     if task == "gap":
-        return prompts.gap_prompt(jd, evidence), 3000
+        return prompts.gap_prompt(jd, evidence), 700
     if task == "prep":
-        return prompts.prep_prompt(jd, evidence), 5000
-    return prompts.qa_prompt(question, jd, evidence), 2500
+        return prompts.prep_prompt(jd, evidence), 900
+    return prompts.qa_prompt(question, jd, evidence), 450
 
 
-TAILOR_EVIDENCE_CHUNKS = 24
+TAILOR_EVIDENCE_CHUNKS = 40  # lots of source material, so nothing relevant is missed
+MAX_BASE_RESUME_CHARS = 14_000  # a resume is a few pages; this is far more than it needs
+MAX_TRIM_STEPS = 300  # each step is one rebuild of the PDF (a second or two)
 
 
 async def tailor_events(
@@ -107,23 +148,136 @@ async def tailor_events(
     llm: LLMPort,
     embedder: EmbedderPort,
     compiler: CompilerPort | None,
+    intent: RequestIntent | None = None,
+    based_on_output_id: str | None = None,
+    edit_history: list[dict] | None = None,
+    use_uploaded_source: bool = False,
 ) -> AsyncIterator[ChatEvent]:
     """Tailor flow: retrieve -> model JSON -> fact check -> LaTeX -> PDF -> save version."""
+    complete_jd = jd
     yield "status", {"stage": "retrieve"}
     async with SessionLocal() as db:
         evidence = await retrieve(
             db, embedder, jd[:1000], session_id=session_id, user_id=user_id,
             top_k=TAILOR_EVIDENCE_CHUNKS,
         )
-        # Everything the user has written, used only to fact-check the model's output.
-        source_chunks = (
+        # Original documents retain entry boundaries, even for older flattened chunks.
+        source_files = (await db.scalars(select(UploadedFile).where(
+            UploadedFile.session_id == session_id, UploadedFile.user_id == user_id,
+            UploadedFile.status == "ready",
+        ))).all()
+        # The person's own resume (if they uploaded one) is the starting point for the new one.
+        base_chunks = (
             await db.scalars(
                 select(Chunk.content)
-                .where(Chunk.session_id == session_id, Chunk.user_id == user_id)
-                .limit(5000)
+                .join(UploadedFile, UploadedFile.id == Chunk.file_id)
+                .where(
+                    Chunk.session_id == session_id,
+                    Chunk.user_id == user_id,
+                    UploadedFile.kind == "base",
+                )
+                .order_by(Chunk.chunk_index)
             )
         ).all()
-    if not evidence:
+        # The latest version's structured resume: "make it shorter" is applied on top of it.
+        previous_output = None if use_uploaded_source else await db.scalar(
+            select(Output)
+            .where(
+                Output.session_id == session_id,
+                Output.user_id == user_id,
+                *([Output.id == uuid.UUID(based_on_output_id)] if based_on_output_id else []),
+            )
+            .order_by(Output.version.desc())
+            .limit(1)
+        )
+    try:
+        previous = output_resume(previous_output).model_dump() if previous_output else None
+    except (SavedResumeError, ValueError):
+        yield "error", {"message": "I couldn't safely read the saved resume. Your existing versions are unchanged."}
+        return
+    # A complete, source-derived baseline is separate from model-produced history.
+    # Fresh builds and recovery start here; ordinary edits keep their selected snapshot.
+    imported = None
+    base_file = next((file for file in source_files if file.kind == "base"), None)
+    if base_file and (use_uploaded_source or not previous):
+        try:
+            imported = await import_uploaded_resume(base_file)
+        except (OSError, ParseError, ValueError):
+            log.exception("Could not import the uploaded original")
+            yield "error", {"message": "Your resume is uploaded, but I couldn't read its original file. Your saved versions are unchanged."}
+            return
+    uploaded_restore = bool(use_uploaded_source and intent and intent.edit == "restore")
+    if uploaded_restore and imported is None:
+        yield "error", {"message": "Your resume is uploaded, but I couldn't safely reconstruct this PDF layout for editing. Your original file and saved versions are unchanged. Try Build resume or upload the LaTeX source."}
+        return
+    uploaded_edit = bool(imported and intent and intent.edit in ("fit", "remove", "restore"))
+    if uploaded_edit:
+        previous = imported.resume.model_dump()
+    if intent and intent.edit != "remove" and intent.remove_ids:
+        intent = intent.model_copy(update={"remove_ids": []})
+    if previous and intent and intent.target_pages is not None and intent.edit not in ("remove", "rebuild", "rewrite", "restore"):
+        intent = intent.model_copy(update={"edit": "fit"})
+    notices = []
+    if previous and intent and intent.edit == "remove":
+        try:
+            targets = await extract_targets(llm, question)
+            if not targets and intent.target_pages:
+                intent = intent.model_copy(update={"edit": "fit", "remove_ids": [], "remove_targets": []})
+                resolved, absent = [], False
+            else:
+                intent = intent.model_copy(update={"remove_targets": targets})
+                resolved, absent = resolve_targets(previous, intent, question, edit_history)
+        except EditError as exc:
+            async for event in canned_events(user_id, session_id, question, str(exc), "clarify"):
+                yield event
+            return
+        except LLMError as exc:
+            yield "error", {"message": getattr(exc, "user_message", None) or "The model couldn't verify the deletion right now. No resume was changed."}
+            return
+        intent = intent.model_copy(update={"remove_ids": resolved, "remove_scope": "many" if len(resolved) > 1 else "one"})
+        if absent:
+            notices.append("The named entry is already absent from the selected version; nothing else was removed.")
+        if not resolved:
+            if intent.target_pages:
+                intent = intent.model_copy(update={"edit": "fit"})
+            else:
+                async for event in canned_events(user_id, session_id, question, notices[0], "tailor"):
+                    yield event
+                return
+    restoring = bool(previous_output and previous and intent and intent.edit == "restore")
+    selection_edit = bool(previous and intent and intent.edit in ("fit", "remove", "restore"))
+    target_pages = (intent.target_pages or (1 if intent.edit == "fit" else None)) if intent else None
+    source_text = ""
+    inventory = None
+    if not selection_edit:
+        try:
+            source_text = await original_source_text(source_files)
+            if not previous:
+                documents = await load_source_documents(source_files)
+                inventory = build_inventory(imported.resume if imported else None, documents)
+        except (OSError, ParseError):
+            log.exception("Could not load original evidence for verification")
+            yield "error", {"message": "I couldn't verify the original uploads. Please upload your files again."}
+            return
+    # Old retrieval chunks may contain lossy PDF text. Prefer the imported original.
+    base_text = (json.dumps(imported.resume.model_dump(), ensure_ascii=False) if imported
+                 else "\n\n".join(base_chunks)[:MAX_BASE_RESUME_CHARS]) or None
+
+    # A model with a small context window (a local one) gets a prompt that fits it. Without this
+    # it would silently ignore whatever doesn't fit, which is how it loses the job description.
+    budget = getattr(llm, "input_char_budget", None)
+    if budget:
+        room = max(budget - TAILOR_PROMPT_OVERHEAD, 6_000)
+        previous_chars = len(json.dumps(previous)) if previous else 0
+        if previous and not selection_edit:
+            base_text = None  # the previous version already carries the base resume's content
+        elif base_text:
+            base_text = base_text[: int(room * 0.45)]
+        jd = jd[: int(room * 0.25)]
+        evidence = fit_evidence(
+            evidence, budget, TAILOR_PROMPT_OVERHEAD + len(jd) + len(base_text or "") + previous_chars
+        )
+    if not evidence and not selection_edit and imported is None:
         async for event in canned_events(user_id, session_id, question, prompts.NO_EVIDENCE, "tailor"):
             yield event
         return
@@ -134,32 +288,89 @@ async def tailor_events(
         ]
     }
 
-    yield "status", {"stage": "generate"}
+    yield "status", {"stage": "edit" if selection_edit else "generate"}
+    if not selection_edit:
+        used_model.set(None)
     links = extract_links(base_tex)
+    role_selection = None
     try:
-        resume = await generate_resume(llm, jd, evidence, question, links)
+        if selection_edit:
+            resume = apply_selection_edit(previous, intent)
+        elif inventory and inventory.entries:
+            role_selection = await select_for_role(llm, inventory, complete_jd, question, target_pages=target_pages)
+            resume = role_selection.resume
+            target_pages = role_selection.plan.target_pages
+        else:
+            resume = await generate_resume(
+                llm, jd, evidence, question, links, base_text, previous, target_pages, grounding_text=source_text
+            )
+    except EditError as exc:
+        async for event in canned_events(user_id, session_id, question, str(exc), "clarify"):
+            yield event
+        return
+    except RolePlanError as exc:
+        log.warning("Role-specific selection was not publishable: %s", exc)
+        yield "error", {"message": str(exc)}
+        return
     except LLMRefusedError:
         async for event in canned_events(user_id, session_id, question, prompts.MODEL_DECLINED, "refused"):
             yield event
+        return
+    except LLMQuotaError as exc:
+        log.warning("AI quota used up: %s", exc.user_message)
+        yield "error", {"message": prompts.quota_message(exc.user_message)}
+        return
+    except LLMBusyError as exc:
+        log.warning("AI model unavailable: %s", exc)
+        yield "error", {"message": exc.user_message or prompts.MODEL_BUSY}
         return
     except LLMError:
         log.exception("LLM call failed")
         yield "error", {"message": "The AI service had a problem. Please try again."}
         return
     except TailorError:
-        log.exception("Model returned an unusable resume")
+        log.warning("Model returned an unusable resume after the corrective retry")
         async for event in canned_events(user_id, session_id, question, prompts.TAILOR_BAD_OUTPUT, "tailor"):
             yield event
         return
 
     yield "status", {"stage": "verify"}
-    checked = check_facts(resume, "\n".join([*source_chunks, *links]))
-    warnings = list(checked.warnings)
-
-    tex = render_tex(checked.resume, base_tex)
-    pdf: bytes | None = None
-    if compiler is None:
-        warnings.append("No PDF: the server has no LaTeX engine installed. The .tex was saved.")
+    # Blank lines between chunks: the fact check matches multi-word skills within one paragraph.
+    # Selection-only edits cannot add facts. Preserve the existing version's content;
+    # don't re-extract or restore source bullets that the user deliberately removed.
+    # Source-ID selection already materializes exact, locally owned facts. A second
+    # full-text rewrite/check would erase valid editorial choices or duplicate the base.
+    checked = None if selection_edit or role_selection else check_facts(resume, "\n\n".join([source_text, *links]))
+    warnings = [*notices, *(role_selection.warnings if role_selection else []), *(list(checked.warnings) if checked else [])]
+    if selection_edit and previous_output and not previous_output.resume:
+        warnings.append(f"Recovered the saved resume content from version {previous_output.version}.")
+    final = checked.resume if checked else resume
+    if previous and not selection_edit:
+        try:
+            assert_preserved_content(previous, final)
+        except EditError as exc:
+            yield "error", {"message": str(exc)}
+            return
+    if incomplete_reason(final):
+        async for event in canned_events(user_id, session_id, question, "The model returned an incomplete draft, so no new resume was saved. Your existing versions are unchanged.", "tailor"):
+            yield event
+        return
+    before_fit = final.model_dump()
+    template = base_tex  # the user's own LaTeX style, or None for the built-in one
+    tex = previous_output.tex if restoring else render_tex(final, template)
+    pdf: bytes | None = previous_output.pdf if restoring else imported.pdf if uploaded_restore else None
+    if uploaded_restore:
+        warnings.append("Restored the original uploaded resume. The PDF is an unchanged copy of your upload.")
+    if uploaded_restore and pdf is not None:
+        pass
+    elif restoring and pdf is not None:
+        warnings.append(f"Restored the complete saved resume from version {previous_output.version}.")
+    elif compiler is None:
+        warnings.append(
+            "No PDF: this API copy has no LaTeX engine installed, so only the .tex was saved. "
+            "Run the API in Docker to build PDFs: cd deploy, then "
+            "docker compose --profile app up -d --build (and stop any other copy of the API)."
+        )
     else:
         yield "status", {"stage": "compile"}
         try:
@@ -169,7 +380,8 @@ async def tailor_events(
             if split_preamble(base_tex) is not DEFAULT_PREAMBLE:
                 # The user's own template may be the problem: retry with the built-in style.
                 try:
-                    tex = render_tex(checked.resume, None)
+                    template = None
+                    tex = render_tex(final, template)
                     pdf = await compiler.compile(tex)
                     warnings.append("Your template failed to compile, so the default style was used.")
                 except CompileError:
@@ -177,26 +389,109 @@ async def tailor_events(
             if pdf is None:
                 warnings.append("The PDF could not be built. The .tex source was saved.")
 
+    # A requested page limit is checked on the real PDF, not trusted to the model: if the resume
+    # is still too long, the least valuable content is removed one piece at a time and rebuilt.
+    pages = count_pages(pdf) if pdf is not None and target_pages else None
+    compact_layout = False
+    if pages is not None and target_pages and pages > target_pages and compiler is not None:
+        try:
+            compact_tex = render_tex(final, template, compact=True)
+            compact_pdf = await compiler.compile(compact_tex)
+            compact_pages = count_pages(compact_pdf)
+            if compact_pages is not None and compact_pages <= pages:
+                tex, pdf, pages, compact_layout = compact_tex, compact_pdf, compact_pages, True
+                warnings.append("Used compact spacing and 10pt body text for the page limit.")
+        except CompileError:
+            log.warning("Compact layout compilation failed; retaining the original layout")
+    if target_pages and pages is None:
+        yield "error", {"message": "I couldn't build and measure a PDF for the requested page limit. "
+                                  "Your previous version is unchanged. Please check the PDF compiler and try again."}
+        return
+    if pages is not None and compiler is not None and target_pages:
+        removed: list[str] = []
+        if pages > target_pages:
+            yield "status", {"stage": "fit"}
+        while pages is not None and pages > target_pages and len(removed) < MAX_TRIM_STEPS:
+            step = trim_to_limit_step(final)
+            if step is None:
+                break
+            candidate, what = step
+            try:
+                candidate_tex = render_tex(candidate, template, compact=compact_layout)
+                candidate_pdf = await compiler.compile(candidate_tex)
+            except CompileError:
+                log.exception("LaTeX compile failed while fitting to the page limit")
+                break
+            final, tex, pdf = candidate, candidate_tex, candidate_pdf
+            pages = count_pages(pdf)
+            if pages is None:
+                yield "error", {"message": "I couldn't measure the revised PDF. Your previous version is unchanged."}
+                return
+            removed.append(what)
+        if removed:
+            shown = ", ".join(removed[:3]) + (" and more" if len(removed) > 3 else "")
+            warnings.append(
+                f"Trimmed to fit {target_pages} page{'s' if target_pages != 1 else ''}: "
+                f"removed {len(removed)} {'piece' if len(removed) == 1 else 'pieces'} of "
+                f"content ({shown})."
+            )
+        if pages is not None and pages > target_pages:
+            yield "error", {"message": f"I couldn't fit this template within {target_pages} page(s). "
+                                      "Your previous version is unchanged. Try the default template or remove a section."}
+            return
+
+    if selection_edit and previous_output and not restoring and previous_output.pdf is not None and final.model_dump() == previous and tex == previous_output.tex:
+        answer = " ".join(notices + [f"Version {previous_output.version} already satisfies this request. No new version was needed."])
+        async for event in canned_events(user_id, session_id, question, answer, "tailor"):
+            yield event
+        return
+    if target_pages:
+        try:
+            assert_fit_preserves_entries(before_fit, final)
+        except EditError as exc:
+            yield "error", {"message": str(exc)}
+            return
     async with SessionLocal() as db:
+        # Serialize version allocation for this session across processes, after model work.
+        owner = await db.scalar(select(ResumeSession.id).where(
+            ResumeSession.id == session_id, ResumeSession.user_id == user_id,
+        ).with_for_update())
+        if owner is None:
+            yield "error", {"message": "Session not found."}
+            return
         last = await db.scalar(
             select(func.max(Output.version)).where(
                 Output.session_id == session_id, Output.user_id == user_id
             )
         )
+        logging.getLogger("uvicorn.error").info("resume_saved session=%s parent_version=%s operation=%s version=%s counts=%s",
+                                              session_id, previous_output.version if previous_output else None,
+                                              intent.edit if intent else "create", (last or 0) + 1,
+                                              {key: len(getattr(final, key)) for key in ("experience", "projects", "education", "skills", "achievements")})
         output = Output(
             session_id=session_id, user_id=user_id, version=(last or 0) + 1,
-            tex=tex, pdf=pdf, warnings=warnings,
+            tex=tex, pdf=pdf, warnings=warnings, resume=final.model_dump(),
         )
         db.add(output)
         await db.commit()
         output_id, version = output.id, output.version
 
-    answer = f"Your tailored resume (version {version}) is ready."
+    # The full list of notes lives in the resume panel (in a compact bar), not in the chat.
+    answer = (f"Restored your original uploaded resume as version {version}." if uploaded_restore else
+              f"Restored the complete resume from version {previous_output.version} as version {version}."
+              if restoring else f"Your tailored resume (version {version}) is ready.")
+    if role_selection:
+        available_projects = sum(entry.section == "projects" for entry in inventory.entries)
+        if available_projects:
+            answer += f" Selected {len(final.projects)} of {available_projects} documented projects for this role."
     if pdf is None:
         answer += " The PDF isn't available, but the LaTeX source is saved."
     if warnings:
-        answer += "\n\nPlease review:\n" + "\n".join(f"â€¢ {w}" for w in warnings)
+        count = len(warnings)
+        answer += f" {count} {'item needs' if count == 1 else 'items need'} review: see the bar above the preview."
     message_id = await save_exchange(user_id, session_id, question, answer, "tailor")
+    if label := used_model.get():  # which model actually built it (API or local)
+        yield "model", {"label": label}
     yield "output", {
         "output_id": str(output_id), "version": version,
         "has_pdf": pdf is not None, "warnings": warnings,

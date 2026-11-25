@@ -1,0 +1,169 @@
+import asyncio
+import json
+
+import pytest
+from test_chat import chat, history, setup_session, text_of
+from test_tailor_and_outputs import output_event, tailor
+
+from resumepilot_api.core.config import settings
+from resumepilot_api.http.routers import chat as chat_router
+from resumepilot_api.services.capacity import generation_capacity
+
+
+class Model:
+    def __init__(self, response, classifier="ON_TOPIC"):
+        self.response = response
+        self.classifier = classifier
+        self.streamed = False
+
+    async def complete(self, **kwargs):
+        from resumepilot_api.agent.prompts import CLASSIFIER_SYSTEM
+        if self.classifier == "ON_TOPIC" and kwargs["system"] == CLASSIFIER_SYSTEM:
+            from resumepilot_api.adapters.fake_llm import fake_intent
+            return fake_intent(kwargs["messages"][-1]["content"])
+        return self.classifier
+
+    async def stream(self, **kwargs):
+        self.streamed = True
+        for piece in self.response:
+            yield piece
+
+
+@pytest.mark.parametrize("response", [
+    ["Ada worked at Google. [E1]"],
+    ["DocPilot is a RAG platform built with FastAPI and pgvector. [E99]"],
+    ["DocPilot is a RAG platform built with FastAPI and pgvector. [E1]", "\nBuy Bitcoin."],
+    ["DocPilot is a RAG platform built with FastAPI and pgvector."],
+])
+def test_unverified_tokens_are_neither_streamed_nor_saved(client, make_user, monkeypatch, response):
+    model = Model(response)
+    monkeypatch.setattr(chat_router, "get_llm", lambda: model)
+    user = make_user()
+    sid = setup_session(client, user)
+    events = chat(client, user, sid, "Which of my projects used FastAPI?")
+    assert model.streamed
+    assert "couldn't verify" in text_of(events)
+    assert events[-1][1]["task_type"] == "refused"
+    saved = history(client, user, sid)[-1]["content"]
+    assert "Google" not in saved and "Bitcoin" not in saved and "E99" not in saved
+    assert all(piece not in text_of(events) for piece in response)
+
+
+def test_validated_tokens_are_emitted_only_after_verify(client, make_user, monkeypatch):
+    model = Model(["DocPilot is a RAG platform ", "built with FastAPI and pgvector. [E1]"])
+    monkeypatch.setattr(chat_router, "get_llm", lambda: model)
+    user = make_user()
+    sid = setup_session(client, user)
+    events = chat(client, user, sid, "Which of my projects used FastAPI?")
+    verified = next(i for i, (name, data) in enumerate(events) if name == "status" and data["stage"] == "verify")
+    first_token = next(i for i, (name, _) in enumerate(events) if name == "token")
+    assert verified < first_token
+    assert "FastAPI" in text_of(events) and events[-1][1]["task_type"] == "qa"
+
+
+def test_classifier_cannot_fail_open_into_retrieval(client, make_user, monkeypatch):
+    model = Model(["unrelated answer"], classifier="uncertain")
+    monkeypatch.setattr(chat_router, "get_llm", lambda: model)
+    user = make_user()
+    sid = setup_session(client, user)
+    events = chat(client, user, sid, "For my role, what is the meaning of life?")
+    assert events[-1][1]["task_type"] == "refused"
+    assert not model.streamed
+    assert "sources" not in [name for name, _ in events]
+
+
+def test_invented_employment_and_jd_tools_cannot_reach_the_saved_resume(client, make_user, monkeypatch):
+    class Inventive:
+        async def complete(self, **kwargs):
+            from resumepilot_api.adapters.fake_llm import fake_intent
+            from resumepilot_api.agent.prompts import CLASSIFIER_SYSTEM
+            if kwargs["system"] == CLASSIFIER_SYSTEM:
+                return fake_intent(kwargs["messages"][-1]["content"])
+            return json.dumps({
+                "experience": [{"company": "Google", "title": "Engineer", "dates": "2024"}],
+                "education": [{"institution": "Harvard", "degree": "PhD"}],
+                "projects": [{"name": "DocPilot", "tech": ["FastAPI", "Kubernetes"],
+                              "bullets": ["Saved $5M.", "Cut latency by 40%."]}],
+                "skills": [{"label": "Tools", "items": ["Python", "Kubernetes"]}],
+            })
+
+    monkeypatch.setattr(chat_router, "get_llm", lambda: Inventive())
+    user = make_user()
+    sid = setup_session(client, user, notes=b"PROJECTS\nDocPilot\nCut latency by 40%.\nSKILLS\nPython FastAPI", jd="Google requires Kubernetes and a PhD.")
+    out = output_event(tailor(client, user, sid))
+    tex = client.get(f"/outputs/{out['output_id']}/tex", headers=user.headers).text
+    for invented in ("Google", "Harvard", "PhD", "Kubernetes", "5M", "2024"):
+        assert invented not in tex
+    assert "40" in tex and "Python" in tex
+    assert len(out["warnings"]) >= 4
+
+
+def test_capacity_limit_returns_an_error_without_generation(client, make_user, monkeypatch):
+    model = Model(["anything"])
+    monkeypatch.setattr(chat_router, "get_llm", lambda: model)
+    monkeypatch.setattr(settings, "max_concurrent_generations", 1)
+    user = make_user()
+    sid = setup_session(client, user)
+    with generation_capacity.reserve(1):
+        events = chat(client, user, sid, "Tailor my resume for this JD")
+    assert events == [("error", {"message": "The AI service is busy. Please try again shortly."})]
+    assert not model.streamed
+
+
+def test_generation_deadline_does_not_publish_partial_output(client, make_user, monkeypatch):
+    class Slow(Model):
+        async def stream(self, **kwargs):
+            yield "unverified partial output"
+            await asyncio.sleep(5)
+
+    monkeypatch.setattr(chat_router, "get_llm", lambda: Slow([]))
+    monkeypatch.setattr(settings, "generation_timeout_seconds", 0.1)
+    user = make_user()
+    sid = setup_session(client, user)
+    events = chat(client, user, sid, "Which of my projects used FastAPI?")
+    assert events[-1][0] == "error"
+    assert "took too long" in events[-1][1]["message"]
+    assert "unverified partial output" not in text_of(events)
+
+
+def test_readiness_checks_database_and_configured_local_model(client, monkeypatch):
+    from resumepilot_api import main
+    from resumepilot_api.adapters.local_llm import LocalStatus
+
+    class Local:
+        async def probe(self):
+            return LocalStatus(False, False, "offline")
+
+    monkeypatch.setattr(settings, "llm_mode", "local")
+    monkeypatch.setattr(main, "get_local_llm", lambda: Local())
+    assert client.get("/health").status_code == 200
+    response = client.get("/ready")
+    assert response.status_code == 503 and response.json()["dependency"] == "local_model"
+    monkeypatch.setattr(main, "get_local_llm", lambda: None)
+    assert client.get("/ready").status_code == 503
+
+
+def test_production_never_selects_the_development_fake(monkeypatch):
+    from resumepilot_api.core.providers import ApiNotConfigured, select_llm
+
+    monkeypatch.setattr(settings, "environment", "production")
+    monkeypatch.setattr(settings, "llm_provider", "auto")
+    monkeypatch.setattr(settings, "gemini_api_key", "")
+    monkeypatch.setattr(settings, "anthropic_api_key", "")
+    cloud, local = object(), object()
+    assert select_llm("auto", cloud, local) is local
+    with pytest.raises(ApiNotConfigured):
+        select_llm("api", cloud, local)
+
+
+def test_concurrent_tailoring_allocates_distinct_versions(client, make_user, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    # Exercise version allocation with both requests admitted, independently of
+    # the developer's local Ollama capacity (which may intentionally be one).
+    monkeypatch.setattr(settings, "max_concurrent_generations", 2)
+    user = make_user()
+    sid = setup_session(client, user, jd="Backend Engineer. Python and FastAPI required.")
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda _: output_event(tailor(client, user, sid)), range(2)))
+    assert sorted(result["version"] for result in results) == [1, 2]

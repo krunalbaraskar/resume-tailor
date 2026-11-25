@@ -29,3 +29,5 @@ Thumbs.db
 .idea/
 
 resume.tex
+# Personal resumes kept at the repo root for local testing
+/*.tex

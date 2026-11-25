@@ -8,10 +8,13 @@ import uuid
 # throwaway folder for uploaded files so tests never touch real storage.
 os.environ["EMBEDDER_PROVIDER"] = "hash"
 os.environ["LLM_PROVIDER"] = "fake"  # tests must never call the real API
+os.environ["LLM_MODE"] = "auto"  # ignore local-only defaults in the developer .env
+os.environ["LOCAL_LLM_MODEL"] = ""  # local adapters are explicitly injected by tests
 os.environ["ANTHROPIC_API_KEY"] = ""
 os.environ["GEMINI_API_KEY"] = ""
 os.environ["COMPILER_PROVIDER"] = "fake"  # tests must not need LaTeX installed
 os.environ["RATE_LIMIT_ENABLED"] = "false"  # only test_rate_limit.py turns it on
+os.environ["QA_MAX_DISTANCE"] = "2.0"  # hash embeddings aren't meaningful; relevance tests set it
 os.environ["GUARD_BLOCKLIST_EXTRA"] = ""
 os.environ["STORAGE_DIR"] = tempfile.mkdtemp(prefix="resumepilot-test-storage-")
 

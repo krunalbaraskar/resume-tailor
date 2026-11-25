@@ -1,0 +1,22 @@
+{
+  "model_choice": "local",
+  "workflow": "build_then_skill_gaps",
+  "passed": false,
+  "build": {
+    "passed": true,
+    "failures": [],
+    "pages": 1,
+    "elapsed_seconds": 5.77
+  },
+  "gap": {
+    "passed": false,
+    "failures": [
+      "Unit-only evidence was not distinguished from unit AND integration tests",
+      "The testing assessment did not identify integration tests as the unsupported facet",
+      "Actual FastAPI work was not accepted as the permitted similar backend framework"
+    ],
+    "answer": "**Not documented in the reviewed files**\n- Participate in code reviews and daily stand-ups. [JD]\n  Positive evidence is not documented in the reviewed files.\n\n**Preparation topics**\n- Learn monitoring and alerting with tools such as Datadog. [JD]\n  Evidence: Codeforces Expert; Achieved a Codeforces rating of 1637 and solved 1000 programming problems. [E1]\n  The evidence covers part of this requirement; the rest needs supporting examples.\n- Exposure to Spring Boot or a similar backend framework. [JD]\n  Evidence: Built a FastAPI REST API for inventory using PostgreSQL transactions for 500 daily requests. [E1]\n  Evidence: Codeforces Expert; Achieved a Codeforces rating of 1637 and solved 1000 programming problems. [E1]\n  Still not documented: Spring Boot.\n\n**Documented matches**\n- Programming in Python or Java. [JD]\n  Evidence: Python [E1]\n- Working knowledge of relational databases and SQL (MySQL or Postgres). [JD]\n  Evidence: SQL [E1]\n  Evidence: PostgreSQL [E1]\n- Write unit and integration tests. [JD]\n  Evidence: Wrote unit tests for API validation paths. [E1]\n  Evidence: Added 25 unit tests for valid and malformed input. [E1]\n\nNot documented means the reviewed files do not show it; it does not mean you lack the skill. Learning topics are not assumed to require prior expertise.",
+    "elapsed_seconds": 19.94,
+    "resume_versions_unchanged": true
+  }
+}

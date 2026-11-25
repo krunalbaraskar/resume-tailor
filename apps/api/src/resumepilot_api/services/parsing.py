@@ -7,6 +7,7 @@ from markdown_it import MarkdownIt
 from resumepilot_api.domain.chunking import split_plain_sections
 from resumepilot_api.domain.entities import Section
 from resumepilot_api.domain.latex_strip import split_tex_sections
+from resumepilot_api.services.pdf_text import source_text
 
 SUPPORTED_TYPES = {"tex", "pdf", "md", "txt", "docx"}
 
@@ -56,7 +57,8 @@ def _parse_pdf(data: bytes) -> list[Section]:
         sections: list[Section] = []
         carried_name: str | None = None  # a section often continues onto the next page
         for page_num, page in enumerate(reader.pages, start=1):
-            for s in split_plain_sections(page.extract_text() or "", page_num=page_num):
+            layout = page.extract_text(extraction_mode="layout", layout_mode_space_vertically=False) or ""
+            for s in split_plain_sections(source_text(layout), page_num=page_num):
                 name = s.name if s.name is not None else carried_name
                 sections.append(Section(name, s.text, s.page_num))
                 carried_name = name

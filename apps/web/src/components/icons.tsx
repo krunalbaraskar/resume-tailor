@@ -113,6 +113,25 @@ export const IconDownload = ({ size }: IconProps) => (
   </Svg>
 );
 
+export const IconArrowRight = ({ size }: IconProps) => (
+  <Svg size={size}>
+    <path d="M5 12h14M13 6l6 6-6 6" />
+  </Svg>
+);
+
+export const IconArrowLeft = ({ size }: IconProps) => (
+  <Svg size={size}>
+    <path d="M19 12H5M11 6l-6 6 6 6" />
+  </Svg>
+);
+
+export const IconAlert = ({ size }: IconProps) => (
+  <Svg size={size}>
+    <path d="M12 3 2.5 20h19z" />
+    <path d="M12 10v4M12 17h.01" />
+  </Svg>
+);
+
 export const IconChevronUp = ({ size }: IconProps) => (
   <Svg size={size}>
     <path d="m6 15 6-6 6 6" />

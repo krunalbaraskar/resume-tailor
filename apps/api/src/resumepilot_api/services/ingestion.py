@@ -43,16 +43,34 @@ def _check_magic_bytes(data: bytes, file_type: str) -> None:
         raise IngestionError("This file is not a valid .docx document.", 415)
 
 
+KINDS = ("context", "base")
+BASE_RESUME_TYPES = ("pdf", "tex")
+
+
 async def store_upload(
-    db: AsyncSession, user: User, session: ResumeSession, filename: str, data: bytes
+    db: AsyncSession,
+    user: User,
+    session: ResumeSession,
+    filename: str,
+    data: bytes,
+    kind: str = "context",
 ) -> UploadedFile:
-    """Validate and save an upload; returns the new row with status 'pending'."""
+    """Validate and save an upload; returns the new row with status 'pending'.
+
+    kind="base" is the person's own resume (PDF or LaTeX) that the tailored resume is built on.
+    A session has at most one, so a new one replaces the old one. Either kind is searchable
+    context like any other file.
+    """
+    if kind not in KINDS:
+        raise IngestionError("Unknown file kind.", 400)
     display_name = PurePath(filename.replace("\\", "/")).name[:500] or "upload"
     file_type = PurePath(display_name).suffix.lower().lstrip(".")
     if file_type not in SUPPORTED_TYPES:
         raise IngestionError(
             f"Unsupported file type. Allowed: {', '.join(sorted(SUPPORTED_TYPES))}.", 415
         )
+    if kind == "base" and file_type not in BASE_RESUME_TYPES:
+        raise IngestionError("Your base resume must be a PDF or a LaTeX (.tex) file.", 415)
     if not data:
         raise IngestionError("The file is empty.", 400)
     if len(data) > settings.max_file_bytes:
@@ -70,12 +88,24 @@ async def store_upload(
     if duplicate.first() is not None:
         raise IngestionError("This file was already uploaded to this session.", 409)
 
+    # The base resume being replaced doesn't count against the session's storage limit.
+    old_base = None
+    if kind == "base":
+        old_base = (
+            await db.execute(
+                select(UploadedFile).where(
+                    UploadedFile.session_id == session.id, UploadedFile.kind == "base"
+                )
+            )
+        ).scalar_one_or_none()
+
     used = await db.scalar(
         select(func.coalesce(func.sum(UploadedFile.size_bytes), 0)).where(
             UploadedFile.session_id == session.id
         )
     )
-    if (used or 0) + len(data) > settings.max_session_bytes:
+    used = (used or 0) - (old_base.size_bytes if old_base else 0)
+    if used + len(data) > settings.max_session_bytes:
         limit_mb = settings.max_session_bytes // (1024 * 1024)
         raise IngestionError(
             f"Session storage limit reached ({limit_mb} MB). Delete some files first.", 413
@@ -96,20 +126,41 @@ async def store_upload(
         filename=display_name,
         content_hash=content_hash,
         file_type=file_type,
+        kind=kind,
         size_bytes=len(data),
         status="pending",
     )
+    if old_base is not None:
+        await db.delete(old_base)  # its chunks go with it (ON DELETE CASCADE)
+        await db.flush()
     db.add(record)
-    # The first .tex upload becomes the base resume template (kept raw, not stripped).
-    if file_type == "tex" and not session.base_tex:
-        session.base_tex = data.decode("utf-8-sig", errors="replace")
+    if kind == "base":
+        # A LaTeX base resume is also the style template (kept raw, not stripped); a PDF base
+        # has no source to reuse, so the built-in style is used.
+        session.base_tex = data.decode("utf-8-sig", errors="replace") if file_type == "tex" else None
     try:
         await db.commit()
     except IntegrityError:  # two identical uploads raced; the unique constraint caught it
         await db.rollback()
         raise IngestionError("This file was already uploaded to this session.", 409) from None
     await db.refresh(record)
+    if old_base is not None:
+        await _remove_bytes_if_unused(db, old_base)
     return record
+
+
+async def _remove_bytes_if_unused(db: AsyncSession, record: UploadedFile) -> None:
+    """Delete the stored bytes unless another of this user's files shares them."""
+    still_used = await db.execute(
+        select(UploadedFile.id).where(
+            UploadedFile.user_id == record.user_id,
+            UploadedFile.content_hash == record.content_hash,
+            UploadedFile.file_type == record.file_type,
+        )
+    )
+    if still_used.first() is None:
+        path = storage_path(record.user_id, record.content_hash, record.file_type)
+        await asyncio.to_thread(path.unlink, True)  # missing_ok=True
 
 
 async def process_file(file_id: uuid.UUID) -> None:
@@ -174,26 +225,13 @@ async def delete_upload(db: AsyncSession, user: User, file_id: uuid.UUID) -> boo
     if record is None:
         return False
 
-    path = storage_path(record.user_id, record.content_hash, record.file_type)
     session = await db.get(ResumeSession, record.session_id)
 
-    # If this file was the session's base template, clear it.
-    if record.file_type == "tex" and session and session.base_tex and path.exists():
-        raw = await asyncio.to_thread(path.read_bytes)
-        if session.base_tex == raw.decode("utf-8-sig", errors="replace"):
-            session.base_tex = None
+    # Removing the base resume also clears the LaTeX template that came from it.
+    if record.kind == "base" and session:
+        session.base_tex = None
 
     await db.delete(record)
     await db.commit()
-
-    # Remove the bytes from disk unless another of this user's files shares them.
-    still_used = await db.execute(
-        select(UploadedFile.id).where(
-            UploadedFile.user_id == user.id,
-            UploadedFile.content_hash == record.content_hash,
-            UploadedFile.file_type == record.file_type,
-        )
-    )
-    if still_used.first() is None:
-        await asyncio.to_thread(path.unlink, True)  # missing_ok=True
+    await _remove_bytes_if_unused(db, record)
     return True

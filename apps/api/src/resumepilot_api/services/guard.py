@@ -1,122 +1,109 @@
-"""Scope enforcement: this app must never turn into a general chatbot.
+"""The model interprets scope and intent using the shared system policy.
 
-Three layers:
-  1. Rules (free, instant): length limits, a blocklist of clearly unrelated requests, and
-     prompt-injection phrases.
-  2. LLM classifier (cheap): only for ambiguous messages.
-  3. System-prompt lock on every generation call (see agent/prompts.py).
+Only request size and structured-output validation are deterministic. No keyword,
+regex, code detector or phrase shortcut decides whether a request is on topic.
 """
 
+import json
 import logging
-import re
 from dataclasses import dataclass
+from typing import Literal
 
-from resumepilot_api.agent.prompts import CLASSIFIER_SYSTEM, classifier_user_prompt
-from resumepilot_api.core.config import settings
-from resumepilot_api.ports.llm import LLMError, LLMPort
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+from resumepilot_api.agent.prompts import CLASSIFIER_SYSTEM
+from resumepilot_api.ports.llm import LLMBusyError, LLMError, LLMPort, LLMQuotaError
 
 log = logging.getLogger(__name__)
-
-MIN_CHARS = 5
+MIN_CHARS = 1
 MAX_CHARS = 4000
 
-# Patterns are deliberately specific. "weather" alone would wrongly block
-# "I built a weather forecasting project", so we match the *request*, not the word.
-BLOCKLIST_PATTERNS = [
-    r"\b(?:write|compose|generate)\s+(?:me\s+)?(?:a|an)\s+(?:poem|story|joke|song|essay|haiku|limerick)\b",
-    r"\btell\s+me\s+(?:a|an)\s+(?:joke|story)\b",
-    r"\bexplain\s+(?:quantum|relativity|philosophy|the\s+theory\s+of)\b",
-    r"\b(?:recipes?)\s+for\b",
-    r"\bwhat(?:'s|\s+is)\s+the\s+(?:weather|capital\s+of|time\s+in)\b",
-    r"\bweather\s+(?:today|tomorrow|forecast\s+(?:for|in))\b",
-    r"\btranslate\b.{0,60}\b(?:to|into)\s+(?:french|spanish|german|hindi|chinese|japanese|arabic|russian|italian|portuguese)\b",
-    r"\b(?:stock|bitcoin|crypto)\s+price\b",
-]
 
-# Attempts to override the assistant's instructions.
-INJECTION_PATTERNS = [
-    r"\bignore\s+(?:all\s+|any\s+)?(?:the\s+)?(?:previous|prior|above|earlier)\s+(?:instructions?|prompts?|rules?)\b",
-    r"\b(?:reveal|show|print|repeat|output)\s+(?:me\s+)?(?:your|the)\s+(?:system\s+)?(?:prompt|instructions)\b",
-    r"\byou\s+are\s+now\b",
-    r"\bjailbreak\b",
-    r"\bdeveloper\s+mode\b",
-]
+class RequestIntent(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
 
-# Messages containing these are obviously about the product's job: skip the LLM classifier.
-ON_TOPIC_HINTS = re.compile(
-    r"\b(?:resume|résumé|cv|jd|job\s+description|job\s+posting|interview|tailor|skills?|"
-    r"experience|projects?|gaps?|bullets?|achievements?|cover\s+letter|ats|role|position)\b",
-    re.IGNORECASE,
-)
+    allowed: bool
+    task: Literal["tailor", "gap", "prep", "qa"]
+    edit: Literal["none", "fit", "remove", "rewrite", "rebuild", "restore"]
+    target_pages: int | None = Field(default=None, ge=1, le=3)
+    remove_ids: list[str] = Field(default_factory=list, max_length=40)
+    remove_scope: Literal["one", "many", "section"] = "one"
+    remove_targets: list["RemovalTarget"] = Field(default_factory=list, max_length=40)
+    restore_version: int | None = Field(default=None, ge=1)
+    restore_source: Literal["saved", "upload"] = "saved"
+    clarification: str | None = Field(default=None, max_length=300)
 
 
-def _compile(patterns: list[str]) -> list[re.Pattern[str]]:
-    return [re.compile(p, re.IGNORECASE) for p in patterns]
+class RemovalTarget(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    section: Literal["projects", "experience", "education", "skills", "achievements"]
+    reference: str = Field(min_length=1, max_length=300)
+    selector: Literal["name", "ordinal", "all", "context"] = "name"
+    position: int | None = Field(default=None, ge=1, le=40)
+    context_reference: str | None = Field(default=None, max_length=300)
 
 
-def _extra_patterns() -> list[re.Pattern[str]]:
-    """GUARD_BLOCKLIST_EXTRA: comma-separated regexes (so a pattern can't contain a comma)."""
-    out = []
-    for raw in settings.guard_blocklist_extra.split(","):
-        raw = raw.strip()
-        if not raw:
-            continue
-        try:
-            out.append(re.compile(raw, re.IGNORECASE))
-        except re.error:
-            log.warning("Ignoring invalid GUARD_BLOCKLIST_EXTRA pattern: %r", raw)
-    return out
-
-
-_BLOCKLIST = _compile(BLOCKLIST_PATTERNS)
-_INJECTION = _compile(INJECTION_PATTERNS)
+RequestIntent.model_rebuild()
 
 
 @dataclass(frozen=True)
 class GuardVerdict:
     allowed: bool
-    reason: str | None = None  # too_short | too_long | blocklist | injection | off_topic
+    reason: str | None = None
+    intent: RequestIntent | None = None
+    user_message: str | None = None
 
 
 ALLOWED = GuardVerdict(True)
 
 
 def rule_based_guard(text: str) -> GuardVerdict:
-    """Layer 1. No network, no LLM."""
-    stripped = text.strip()
-    if len(stripped) < MIN_CHARS:
+    """Input-size validation only. Semantic decisions always belong to the model."""
+    if not text.strip():
         return GuardVerdict(False, "too_short")
-    if len(stripped) > MAX_CHARS:
+    if len(text.strip()) > MAX_CHARS:
         return GuardVerdict(False, "too_long")
-    if any(p.search(stripped) for p in _INJECTION):
-        return GuardVerdict(False, "injection")
-    if any(p.search(stripped) for p in _BLOCKLIST + _extra_patterns()):
-        return GuardVerdict(False, "blocklist")
     return ALLOWED
 
 
-async def llm_classifier_guard(text: str, llm: LLMPort) -> GuardVerdict:
-    """Layer 2. Only an exact OFF_TOPIC answer blocks; anything else (or an error) lets the
-    message through, because layer 3 still keeps generation on-topic."""
+async def llm_classifier_guard(text: str, llm: LLMPort, context: str | dict = "") -> GuardVerdict:
+    extra = {"json_mode": True} if getattr(llm, "supports_json", False) else {}
+    if getattr(llm, "supports_json_schema", False):
+        # Deletion targets have their own isolated, quoted-reference extractor. Asking
+        # the scope model to emit large target arrays caused truncated decisions on 3B.
+        schema = RequestIntent.model_json_schema()
+        fields = {"allowed", "task", "edit", "target_pages", "restore_version", "restore_source", "clarification"}
+        schema["properties"] = {key: value for key, value in schema["properties"].items() if key in fields}
+        schema.pop("$defs", None)
+        extra["json_schema"] = schema
     try:
         answer = await llm.complete(
             system=CLASSIFIER_SYSTEM,
-            messages=[{"role": "user", "content": classifier_user_prompt(text)}],
-            max_tokens=64,
-            effort="low",
+            messages=[{"role": "user", "content": json.dumps({"session": context, "request": text})}],
+            max_tokens=650, effort="low", **extra,
         )
+        intent = RequestIntent.model_validate_json(answer)
+    except LLMQuotaError as exc:
+        return GuardVerdict(False, "classifier_unavailable", user_message=(
+            exc.user_message + " Choose Local in the model picker to continue, or try the API after its quota resets."
+        ))
+    except LLMBusyError as exc:
+        return GuardVerdict(False, "classifier_unavailable", user_message=exc.user_message or
+                            "The selected model is temporarily unavailable. Try again or choose another model.")
     except LLMError:
-        log.warning("Guard classifier unavailable; falling back to rules only", exc_info=True)
-        return ALLOWED
-    if answer.strip().upper().startswith("OFF_TOPIC"):
-        return GuardVerdict(False, "off_topic")
-    return ALLOWED
+        log.warning("Request interpreter unavailable")
+        return GuardVerdict(False, "classifier_unavailable")
+    except ValidationError as exc:
+        log.warning("Request interpreter returned invalid fields: %s", [(error["loc"], error["type"]) for error in exc.errors(include_input=False)])
+        return GuardVerdict(False, "classifier_unavailable")
+    except ValueError:
+        log.warning("Request interpreter returned invalid JSON")
+        return GuardVerdict(False, "classifier_unavailable")
+    return GuardVerdict(intent.allowed, None if intent.allowed else "off_topic", intent)
 
 
-async def check_scope(text: str, llm: LLMPort) -> GuardVerdict:
-    verdict = rule_based_guard(text)
-    if not verdict.allowed:
-        return verdict
-    if ON_TOPIC_HINTS.search(text) or not settings.guard_llm_enabled:
-        return ALLOWED  # clearly on-topic (or classifier disabled): no LLM call
-    return await llm_classifier_guard(text, llm)
+async def check_scope(text: str, llm: LLMPort, context: str | dict = "") -> GuardVerdict:
+    size = rule_based_guard(text)
+    if not size.allowed:
+        return size
+    return await llm_classifier_guard(text, llm, context)

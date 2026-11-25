@@ -1,5 +1,5 @@
 import uuid
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import (
     APIRouter,
@@ -42,12 +42,14 @@ async def upload_file(
     db: DbDep,
     session_id: Annotated[uuid.UUID, Form()],
     file: UploadFile,
+    kind: Annotated[Literal["context", "base"], Form()] = "context",
 ) -> UploadedFile:
+    """Upload a file. kind="base" is the person's own resume (PDF or .tex) to build on."""
     session = await get_owned_session(db, user, session_id)
     # Read one byte past the limit so oversize files are detected without loading them all.
     data = await file.read(settings.max_file_bytes + 1)
     try:
-        record = await store_upload(db, user, session, file.filename or "upload", data)
+        record = await store_upload(db, user, session, file.filename or "upload", data, kind)
     except IngestionError as exc:
         raise HTTPException(exc.status_code, exc.message) from exc
     background.add_task(process_file, record.id)  # runs after the response is sent

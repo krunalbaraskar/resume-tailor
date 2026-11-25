@@ -1,0 +1,45 @@
+{
+  "date": "2026-11-14",
+  "automated": {
+    "backend_passed": 360,
+    "frontend_passed": 29,
+    "ruff": "passed",
+    "typescript": "passed",
+    "production_web_build": "passed"
+  },
+  "live_local": {
+    "model": "qwen2.5:3b",
+    "mode": "disposable_copy_of_reported_session",
+    "passed": true,
+    "checks": [
+      "Restore from the uploaded original with zero complete saved drafts",
+      "Restored PDF equals the uploaded PDF byte for byte",
+      "Two builds from an incomplete selected version retain every original entry and bullet",
+      "Measured one-page PDF retains original jobs, projects and education",
+      "Absent Amazon project cannot cause substitution or destructive deletion"
+    ]
+  },
+  "live_api": {
+    "provider": "Gemini",
+    "original_upload_restore": "passed",
+    "first_build_content_preservation": "passed",
+    "repeat_build": "blocked_by_provider_daily_quota",
+    "transient_503_retry_observed": true,
+    "full_workflow_passed": false
+  },
+  "recovery": {
+    "new_version": 3,
+    "original_pdf_unchanged": true,
+    "historical_versions_retained": true,
+    "experience": 1,
+    "projects": 2,
+    "education": 2,
+    "skill_groups_including_coursework": 4,
+    "achievements": 5,
+    "original_bullets": 9
+  },
+  "limitations": [
+    "Source restoration importer supports bounded conventional layouts, not arbitrary PDF layouts or scans",
+    "A local replay does not establish deployment readiness under sustained load or provider outages"
+  ]
+}

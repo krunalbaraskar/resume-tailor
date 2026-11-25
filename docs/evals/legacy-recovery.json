@@ -1,0 +1,16 @@
+{
+  "source_version": 6,
+  "removal_version": 8,
+  "final_version": 10,
+  "pdf_pages": 1,
+  "content_equal_before_and_after_layout_fit": true,
+  "counts": {
+    "experience": 2,
+    "projects": 2,
+    "education": 2,
+    "skills": 4,
+    "achievements": 5
+  },
+  "bullets": 14,
+  "passed": true
+}

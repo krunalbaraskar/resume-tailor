@@ -17,10 +17,12 @@ export default function AppShell({
   children,
   sections = [],
   activeSection,
+  wide = false,
 }: {
   children: ReactNode;
   sections?: SectionLink[];
   activeSection?: string;
+  wide?: boolean; // true: use the whole content area (the tailor workspace) instead of one column
 }) {
   const ready = useRequireAuth();
   const logout = useLogout();
@@ -112,7 +114,7 @@ export default function AppShell({
             )}
           </div>
         </header>
-        <div className="page-col">{children}</div>
+        <div className={wide ? "page-wide" : "page-col"}>{children}</div>
       </div>
     </div>
   );

@@ -73,7 +73,7 @@ def test_conversation_is_saved_in_order(client, make_user):
     msgs = history(client, user, sid)
     assert [(m["role"], m["task_type"]) for m in msgs] == [("user", "qa"), ("assistant", "qa")]
     assert msgs[0]["content"] == "Tell me about my DocPilot project experience"
-    assert "FAKE ANSWER" in msgs[1]["content"]
+    assert "[E1]" in msgs[1]["content"]
 
 
 def test_off_topic_is_refused_without_retrieval_or_generation(client, make_user):
@@ -90,6 +90,82 @@ def test_off_topic_is_refused_without_retrieval_or_generation(client, make_user)
     assert {m["task_type"] for m in history(client, user, sid)} == {"refused"}
 
 
+def test_pasted_code_is_refused_without_retrieval_or_generation(client, make_user):
+    user = make_user()
+    sid = setup_session(client, user)
+    code = (
+        "Very urgent, for the interview, explain this code:\n"
+        "class Solution {\npublic:\n  int f(int x) {\n    int y = x;\n    return y;\n  }\n};"
+    )
+    events = chat(client, user, sid, code)
+    assert "sources" not in [e for e, _ in events]
+    assert events[-1][1]["task_type"] == "refused"
+    assert "I can only help" in text_of(events)
+
+
+class SourceAnswerModel:
+    def __init__(self, answer):
+        self.answer = answer
+        self.prompts = []
+
+    async def complete(self, **kwargs):
+        from resumepilot_api.adapters.fake_llm import FakeLLM
+        from resumepilot_api.services.quote_selection import SYSTEM
+        if kwargs["system"] == SYSTEM:
+            return '{"passages":[]}'
+        return await FakeLLM().complete(**kwargs)
+
+    async def stream(self, **kwargs):
+        prompt = kwargs["messages"][-1]["content"]
+        self.prompts.append(prompt)
+        yield self.answer(prompt) if callable(self.answer) else self.answer
+
+
+def test_a_question_the_files_cannot_answer_is_refused_not_guessed(client, make_user, monkeypatch):
+    from resumepilot_api.http.routers import chat as chat_router
+    model = SourceAnswerModel("That isn't in your files or the job description.")
+    monkeypatch.setattr(chat_router, "get_llm", lambda: model)
+    user = make_user()
+    sid = setup_session(client, user)
+    events = chat(client, user, sid, "Describe my hobbies and favourite music genres")
+    assert len(model.prompts) == 1  # model sees the context; no lexical veto
+    assert events[-1][1]["task_type"] == "qa"
+    assert text_of(events) == "That isn't in your files or the job description."
+
+
+def test_a_question_about_the_job_is_answered_from_the_job_description(client, make_user, monkeypatch):
+    from resumepilot_api.http.routers import chat as chat_router
+    model = SourceAnswerModel(lambda prompt: "That isn't in your files or the job description." if "haskell" in prompt else "Qualifications: preferred languages C++, Java or Python. [JD]")
+    monkeypatch.setattr(chat_router, "get_llm", lambda: model)
+    user = make_user()
+    jd = "Backend Engineer\nQualifications: preferred languages C++, Java or Python."
+    sid = setup_session(client, user, jd=jd)
+    for question in ("is c++ needed?", "Does the job require C++?"):
+        assert "[JD]" in text_of(chat(client, user, sid, question))
+    assert "job description." in text_of(chat(client, user, sid, "is haskell needed?"))
+    assert all(jd in prompt for prompt in model.prompts)
+
+
+def test_job_questions_work_even_before_any_file_is_uploaded(client, make_user, monkeypatch):
+    from resumepilot_api.http.routers import chat as chat_router
+    model = SourceAnswerModel(lambda prompt: "That isn't in your files or the job description." if "<question>Tell me about my projects" in prompt else "Need FastAPI and Docker. [JD]")
+    monkeypatch.setattr(chat_router, "get_llm", lambda: model)
+    user = make_user()
+    sid = setup_session(client, user, notes=None, jd="Backend Engineer\nNeed FastAPI and Docker.")
+    assert "[JD]" in text_of(chat(client, user, sid, "Does the job require Docker?"))
+    assert text_of(chat(client, user, sid, "Tell me about my projects")) == "That isn't in your files or the job description."
+
+
+def test_a_question_that_matches_the_files_is_still_answered(client, make_user, monkeypatch):
+    from resumepilot_api.core.config import settings
+
+    monkeypatch.setattr(settings, "qa_max_distance", 0.0)
+    user = make_user()
+    sid = setup_session(client, user)
+    # "DocPilot" is in the notes: a shared word on a short question is enough.
+    assert "[E1]" in text_of(chat(client, user, sid, "Tell me about my DocPilot project"))
+
+
 def test_prompt_injection_is_refused(client, make_user):
     user = make_user()
     sid = setup_session(client, user)
@@ -101,7 +177,7 @@ def test_prompt_injection_is_refused(client, make_user):
 def test_too_short_and_too_long_messages(client, make_user):
     user = make_user()
     sid = setup_session(client, user)
-    assert "say a bit more" in text_of(chat(client, user, sid, "hi"))
+    assert "say a bit more" in text_of(chat(client, user, sid, "   "))
     assert "too long" in text_of(chat(client, user, sid, "resume " * 700))  # ~4,900 chars
 
 
@@ -138,13 +214,13 @@ def test_gap_analysis_runs_once_a_jd_exists(client, make_user):
     sid = setup_session(client, user, jd="Backend Engineer\nNeed FastAPI, pgvector and Docker.")
     events = chat(client, user, sid, "What skills am I missing for this role?")
     assert events[-1][1]["task_type"] == "gap"
-    assert "FAKE ANSWER" in text_of(events)  # the model was called, with the user's evidence
+    assert "[E1]" in text_of(events)  # the model was called, with the user's evidence
 
 
 def test_qa_works_without_a_jd(client, make_user):
     user = make_user()
     sid = setup_session(client, user)  # no JD
-    assert "FAKE ANSWER" in text_of(chat(client, user, sid, "Which of my projects used FastAPI?"))
+    assert "[E1]" in text_of(chat(client, user, sid, "Which of my projects used FastAPI?"))
 
 
 def test_tailor_needs_a_jd_first(client, make_user):

@@ -2,6 +2,7 @@
 
 import uuid
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, EmailStr, Field, computed_field
 
@@ -60,6 +61,7 @@ class FileOut(BaseModel):
     session_id: uuid.UUID
     filename: str
     file_type: str
+    kind: str  # context | base
     status: str  # pending | ready | failed
     size_bytes: int
     error: str | None  # why it failed, when status == "failed"
@@ -69,6 +71,8 @@ class FileOut(BaseModel):
 
 
 class OutputOut(BaseModel):
+    usable: bool = True
+    quality_issue: str | None = None
     id: uuid.UUID
     session_id: uuid.UUID
     version: int
@@ -78,7 +82,14 @@ class OutputOut(BaseModel):
 
     @classmethod
     def from_row(cls, o) -> "OutputOut":
+        from resumepilot_api.domain.saved_resume import output_resume
+        from resumepilot_api.services.draft_quality import incomplete_reason
+        try:
+            issue = incomplete_reason(output_resume(o))
+        except ValueError:
+            issue = "This saved version could not be safely read. Restore a complete version."
         return cls(
+            usable=issue is None, quality_issue=issue,
             id=o.id, session_id=o.session_id, version=o.version, has_pdf=o.pdf is not None,
             warnings=o.warnings or [], created_at=o.created_at,
         )
@@ -89,7 +100,11 @@ MAX_MESSAGE_CHARS =20_000  # hard transport limit; the guard enforces the real 4
 
 class MessageIn(BaseModel):
     session_id: uuid.UUID
+    base_output_id: uuid.UUID | None = None
     content: str = Field(max_length=MAX_MESSAGE_CHARS)
+    # Which model should answer: auto = the API with the local model as a fallback.
+    # Left out = the server's default (LLM_MODE).
+    llm: Literal["auto", "api", "local"] | None = None
 
 
 class MessageOut(BaseModel):

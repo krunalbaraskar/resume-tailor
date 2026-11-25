@@ -23,6 +23,7 @@ dependencies = [
   "torch",  # declared directly so [tool.uv.sources] below can pick the CPU build on Linux
   "langgraph>=1.2.20",
   "slowapi>=0.1.10",
+  "httpx>=0.28.1",
 ]
 
 [dependency-groups]

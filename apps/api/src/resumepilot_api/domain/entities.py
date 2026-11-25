@@ -19,6 +19,10 @@ class Evidence:
     filename: str
     section_name: str | None = None
     page_num: int | None = None
+    # How well it matched the question: cosine distance (0 = identical meaning, 2 = opposite)
+    # and whether it contained any of the question's words. Used to refuse unrelated questions.
+    distance: float | None = None
+    keyword_hit: bool = False
 
 
 @dataclass(frozen=True)

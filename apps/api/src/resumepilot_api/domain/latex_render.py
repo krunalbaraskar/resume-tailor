@@ -107,6 +107,9 @@ _SPECIALS = {
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 _URL_OK = re.compile(r"^https?://[^\s{}\\<>\"']+$", re.IGNORECASE)
 _EMAIL_OK = re.compile(r"^[\w.+-]+@[\w-]+(\.[\w-]+)+$")
+_BULLET_NUMBER_GAP = re.compile(r"\b(serving|processing|by)(?=\d)")
+_BULLET_NOUN_GAP = re.compile(r"(?<![A-Za-z])(users|documents|requests|records|items|teams|problems)(with|using)\b")
+_BULLET_QUANTITY_GAP = re.compile(r"(?<=\d)(?=(?:users|documents|requests|records|items|teams|problems)\b)")
 
 
 def esc(text: str) -> str:
@@ -151,8 +154,20 @@ def _bullets(items: list[str]) -> list[str]:
     items = [b for b in items if b.strip()]
     if not items:
         return []
-    return [r"\resumeItemListStart", *[rf"    \resumeItem{{{esc(b)}}}" for b in items],
+    return [r"\resumeItemListStart", *[rf"    \resumeItem{{{esc(_bullet_display(b))}}}" for b in items],
             r"\resumeItemListEnd"]
+
+
+def _bullet_display(text: str) -> str:
+    """Repair bounded PDF word-spacing artifacts for display, never source facts.
+
+    Lowercase grammatical cues and quantity nouns are deliberately specific: a
+    general letters/digits split would corrupt S3, CS1202 and other identifiers.
+    Every change is a space; metric digits, punctuation and source JSON stay intact.
+    """
+    text = _BULLET_NUMBER_GAP.sub(r"\1 ", text)
+    text = _BULLET_NOUN_GAP.sub(r"\1 \2", text)
+    return _BULLET_QUANTITY_GAP.sub(" ", text)
 
 
 def _header(resume: Resume) -> list[str]:
@@ -168,7 +183,7 @@ def _header(resume: Resume) -> list[str]:
     if h.github.strip():
         parts.append(_link(h.github, "GitHub"))
     lines = [r"\begin{center}",
-             rf"    \textbf{{\Large \scshape {esc(h.name) or 'YOUR NAME'}}} \\ \vspace{{2pt}}",
+             rf"    \textbf{{\Large \scshape {esc(h.name) or 'Resume'}}} \\ \vspace{{2pt}}",
              r"    \small"]
     lines.append("    " + " $|$ ".join(parts) if parts else "")
     lines.append(r"\end{center}")
@@ -224,10 +239,15 @@ def render_body(resume: Resume) -> str:
     return "\n".join(out)
 
 
-def render_tex(resume: Resume, base_tex: str | None = None) -> str:
+def render_tex(resume: Resume, base_tex: str | None = None, *, compact: bool = False) -> str:
     """Full document: the user's preamble (or ours) + the generated body."""
+    preamble = split_preamble(base_tex)
+    if compact:
+        preamble = re.sub(r"(\\documentclass\[[^\]]*)\b(?:11|12)pt\b", r"\g<1>10pt", preamble)
+        preamble = preamble.replace("itemsep=1pt", "itemsep=0pt")
+        preamble += "\n" + r"\renewcommand{\small}{\fontsize{10}{10.5}\selectfont}" + "\n"
     return (
-        split_preamble(base_tex)
+        preamble
         + "\n\\begin{document}\n\n"
         + render_body(resume)
         + "\n\n\\end{document}\n"

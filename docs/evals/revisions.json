@@ -1,0 +1,33 @@
+{
+  "baseline_pages": 2,
+  "revisions": [
+    {
+      "request": "need the resume to be under 1 page .",
+      "version": 2,
+      "pages": 1,
+      "projects": [
+        "Amazon ML Challenge",
+        "Task API",
+        "Data Pipeline",
+        "Search Portal"
+      ],
+      "warnings": [
+        "Trimmed to fit 1 page: removed 29 pieces of content (a bullet from 'Search Portal', a bullet from 'Data Pipeline', a bullet from 'Task API' and more)."
+      ],
+      "passed": true
+    },
+    {
+      "request": "remove the Amazon ML challenge project from the resume .",
+      "version": 3,
+      "pages": 1,
+      "projects": [
+        "Task API",
+        "Data Pipeline",
+        "Search Portal"
+      ],
+      "warnings": [],
+      "passed": true
+    }
+  ],
+  "passed": true
+}

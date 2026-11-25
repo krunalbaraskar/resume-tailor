@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "typecheck": "tsc --noEmit",
-    "test": "node --test src/lib/sse.test.ts src/lib/format.test.ts"
+    "test": "node --test src/lib/sse.test.ts src/lib/format.test.ts src/lib/markdown.test.ts src/lib/warnings.test.ts src/lib/chatHistory.test.ts src/lib/llmChoice.test.ts src/lib/resumeSelection.test.ts"
   },
   "dependencies": {
     "next": "^16.4.5",

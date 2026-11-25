@@ -1,0 +1,253 @@
+{
+  "phase": "baseline",
+  "model_choice": "local",
+  "cases": [
+    {
+      "passed": false,
+      "failures": [
+        "Expected exactly the two strongest projects ['Medical Vision Pipeline', 'Product Ranking Model']; got ['Analytics Warehouse', 'Streaming Data Monitor', 'Task Service API', 'Event Delivery Service', 'Medical Vision Pipeline', 'Product Ranking Model']",
+        "Generic documentation bullet outranks relevant implementation evidence for Medical Vision Pipeline",
+        "Generic documentation bullet outranks relevant implementation evidence for Product Ranking Model",
+        "The first skills are not prioritized for this role"
+      ],
+      "pages": 1,
+      "projects": [
+        "Analytics Warehouse",
+        "Streaming Data Monitor",
+        "Task Service API",
+        "Event Delivery Service",
+        "Medical Vision Pipeline",
+        "Product Ranking Model"
+      ],
+      "skills": [
+        "Python",
+        "SQL",
+        "C++",
+        "FastAPI",
+        "PostgreSQL",
+        "Redis",
+        "Docker",
+        "REST APIs",
+        "PyTorch",
+        "OpenCV",
+        "Vision Transformers",
+        "Scikit-learn",
+        "Pandas",
+        "dbt",
+        "BigQuery",
+        "Airflow",
+        "Pub/Sub"
+      ],
+      "project_bullets": {
+        "Analytics Warehouse": [
+          "Documented the project setup and created a demonstration dashboard.",
+          "Built incremental dbt models in BigQuery for 5 million sales rows, reducing query costs by 28%.",
+          "Scheduled daily ELT workflows in Airflow with schema tests and freshness checks."
+        ],
+        "Streaming Data Monitor": [
+          "Recorded setup instructions and presented the project to classmates.",
+          "Processed 400,000 Pub/Sub events per day into BigQuery with Python validation and deduplication.",
+          "Implemented SQL data quality checks and alerts for missing partitions and delayed events."
+        ],
+        "Task Service API": [
+          "Created a simple interface and wrote project setup instructions.",
+          "Built a FastAPI REST service with PostgreSQL transactions, JWT authentication and request validation.",
+          "Implemented Redis caching and integration tests, sustaining 1,200 requests per second at 95 ms p95 latency."
+        ],
+        "Event Delivery Service": [
+          "Prepared a demonstration and documented the repository structure.",
+          "Developed an asynchronous Python webhook service with retry queues, idempotency keys and PostgreSQL persistence.",
+          "Containerized the service with Docker and tested recovery from failed deliveries across 20,000 events."
+        ],
+        "Medical Vision Pipeline": [
+          "Created project documentation and a small demonstration interface.",
+          "Trained a Vision Transformer in PyTorch on 10,662 medical images, achieving 81.66% accuracy and 90.18% recall.",
+          "Applied OpenCV preprocessing, transfer learning and Focal Loss to evaluate 15 disease categories."
+        ],
+        "Product Ranking Model": [
+          "Wrote setup notes and presented a demonstration to classmates.",
+          "Built a PyTorch recommendation model using collaborative filtering on 80,000 interactions, improving NDCG by 18%.",
+          "Evaluated ranking performance with held-out data using Scikit-learn and Pandas."
+        ]
+      },
+      "work_bullets": [
+        "Documented team onboarding procedures and reviewed internal support tickets.",
+        "Built FastAPI services with PostgreSQL and Redis caching, reducing API response time by 35%.",
+        "Trained a PyTorch image classification model on 12,000 images, improving recall from 82% to 91%.",
+        "Developed dbt models and Airflow schedules for BigQuery analytics, processing 2 million events daily.",
+        "Added unit tests and Docker deployment checks for Python services."
+      ],
+      "profile": "ml",
+      "elapsed_seconds": 3.08,
+      "warnings": []
+    },
+    {
+      "passed": false,
+      "failures": [
+        "Expected exactly the two strongest projects ['Event Delivery Service', 'Task Service API']; got ['Analytics Warehouse', 'Streaming Data Monitor', 'Task Service API', 'Event Delivery Service', 'Medical Vision Pipeline', 'Product Ranking Model']",
+        "Generic documentation bullet outranks relevant implementation evidence for Task Service API",
+        "Generic documentation bullet outranks relevant implementation evidence for Event Delivery Service"
+      ],
+      "pages": 1,
+      "projects": [
+        "Analytics Warehouse",
+        "Streaming Data Monitor",
+        "Task Service API",
+        "Event Delivery Service",
+        "Medical Vision Pipeline",
+        "Product Ranking Model"
+      ],
+      "skills": [
+        "Python",
+        "SQL",
+        "C++",
+        "FastAPI",
+        "PostgreSQL",
+        "Redis",
+        "Docker",
+        "REST APIs",
+        "PyTorch",
+        "OpenCV",
+        "Vision Transformers",
+        "Scikit-learn",
+        "Pandas",
+        "dbt",
+        "BigQuery",
+        "Airflow",
+        "Pub/Sub"
+      ],
+      "project_bullets": {
+        "Analytics Warehouse": [
+          "Documented the project setup and created a demonstration dashboard.",
+          "Built incremental dbt models in BigQuery for 5 million sales rows, reducing query costs by 28%.",
+          "Scheduled daily ELT workflows in Airflow with schema tests and freshness checks."
+        ],
+        "Streaming Data Monitor": [
+          "Recorded setup instructions and presented the project to classmates.",
+          "Processed 400,000 Pub/Sub events per day into BigQuery with Python validation and deduplication.",
+          "Implemented SQL data quality checks and alerts for missing partitions and delayed events."
+        ],
+        "Task Service API": [
+          "Created a simple interface and wrote project setup instructions.",
+          "Built a FastAPI REST service with PostgreSQL transactions, JWT authentication and request validation.",
+          "Implemented Redis caching and integration tests, sustaining 1,200 requests per second at 95 ms p95 latency."
+        ],
+        "Event Delivery Service": [
+          "Prepared a demonstration and documented the repository structure.",
+          "Developed an asynchronous Python webhook service with retry queues, idempotency keys and PostgreSQL persistence.",
+          "Containerized the service with Docker and tested recovery from failed deliveries across 20,000 events."
+        ],
+        "Medical Vision Pipeline": [
+          "Created project documentation and a small demonstration interface.",
+          "Trained a Vision Transformer in PyTorch on 10,662 medical images, achieving 81.66% accuracy and 90.18% recall.",
+          "Applied OpenCV preprocessing, transfer learning and Focal Loss to evaluate 15 disease categories."
+        ],
+        "Product Ranking Model": [
+          "Wrote setup notes and presented a demonstration to classmates.",
+          "Built a PyTorch recommendation model using collaborative filtering on 80,000 interactions, improving NDCG by 18%.",
+          "Evaluated ranking performance with held-out data using Scikit-learn and Pandas."
+        ]
+      },
+      "work_bullets": [
+        "Documented team onboarding procedures and reviewed internal support tickets.",
+        "Built FastAPI services with PostgreSQL and Redis caching, reducing API response time by 35%.",
+        "Trained a PyTorch image classification model on 12,000 images, improving recall from 82% to 91%.",
+        "Developed dbt models and Airflow schedules for BigQuery analytics, processing 2 million events daily.",
+        "Added unit tests and Docker deployment checks for Python services."
+      ],
+      "profile": "backend",
+      "elapsed_seconds": 1.22,
+      "warnings": []
+    },
+    {
+      "passed": false,
+      "failures": [
+        "Expected exactly the two strongest projects ['Analytics Warehouse', 'Streaming Data Monitor']; got ['Analytics Warehouse', 'Streaming Data Monitor', 'Task Service API', 'Event Delivery Service', 'Medical Vision Pipeline', 'Product Ranking Model']",
+        "Generic documentation bullet outranks relevant implementation evidence for Analytics Warehouse",
+        "Generic documentation bullet outranks relevant implementation evidence for Streaming Data Monitor",
+        "The first skills are not prioritized for this role"
+      ],
+      "pages": 1,
+      "projects": [
+        "Analytics Warehouse",
+        "Streaming Data Monitor",
+        "Task Service API",
+        "Event Delivery Service",
+        "Medical Vision Pipeline",
+        "Product Ranking Model"
+      ],
+      "skills": [
+        "Python",
+        "SQL",
+        "C++",
+        "FastAPI",
+        "PostgreSQL",
+        "Redis",
+        "Docker",
+        "REST APIs",
+        "PyTorch",
+        "OpenCV",
+        "Vision Transformers",
+        "Scikit-learn",
+        "Pandas",
+        "dbt",
+        "BigQuery",
+        "Airflow",
+        "Pub/Sub"
+      ],
+      "project_bullets": {
+        "Analytics Warehouse": [
+          "Documented the project setup and created a demonstration dashboard.",
+          "Built incremental dbt models in BigQuery for 5 million sales rows, reducing query costs by 28%.",
+          "Scheduled daily ELT workflows in Airflow with schema tests and freshness checks."
+        ],
+        "Streaming Data Monitor": [
+          "Recorded setup instructions and presented the project to classmates.",
+          "Processed 400,000 Pub/Sub events per day into BigQuery with Python validation and deduplication.",
+          "Implemented SQL data quality checks and alerts for missing partitions and delayed events."
+        ],
+        "Task Service API": [
+          "Created a simple interface and wrote project setup instructions.",
+          "Built a FastAPI REST service with PostgreSQL transactions, JWT authentication and request validation.",
+          "Implemented Redis caching and integration tests, sustaining 1,200 requests per second at 95 ms p95 latency."
+        ],
+        "Event Delivery Service": [
+          "Prepared a demonstration and documented the repository structure.",
+          "Developed an asynchronous Python webhook service with retry queues, idempotency keys and PostgreSQL persistence.",
+          "Containerized the service with Docker and tested recovery from failed deliveries across 20,000 events."
+        ],
+        "Medical Vision Pipeline": [
+          "Created project documentation and a small demonstration interface.",
+          "Trained a Vision Transformer in PyTorch on 10,662 medical images, achieving 81.66% accuracy and 90.18% recall.",
+          "Applied OpenCV preprocessing, transfer learning and Focal Loss to evaluate 15 disease categories."
+        ],
+        "Product Ranking Model": [
+          "Wrote setup notes and presented a demonstration to classmates.",
+          "Built a PyTorch recommendation model using collaborative filtering on 80,000 interactions, improving NDCG by 18%.",
+          "Evaluated ranking performance with held-out data using Scikit-learn and Pandas."
+        ]
+      },
+      "work_bullets": [
+        "Documented team onboarding procedures and reviewed internal support tickets.",
+        "Built FastAPI services with PostgreSQL and Redis caching, reducing API response time by 35%.",
+        "Trained a PyTorch image classification model on 12,000 images, improving recall from 82% to 91%.",
+        "Developed dbt models and Airflow schedules for BigQuery analytics, processing 2 million events daily.",
+        "Added unit tests and Docker deployment checks for Python services."
+      ],
+      "profile": "data",
+      "elapsed_seconds": 3.02,
+      "warnings": []
+    }
+  ],
+  "passed": false,
+  "different_projects_across_roles": false,
+  "summary": {
+    "profiles": 3,
+    "passed_profiles": 0,
+    "distinct_selected_project_sets": 1,
+    "expected_distinct_project_sets": 3
+  },
+  "request": "Build a one-page resume for this job. Select the two strongest projects and choose the most relevant bullets; omit weaker projects.",
+  "observed_api_operation": "fit",
+  "routing_evidence": "API resume_intent logs for each of the three synthetic sessions recorded operation=fit, target_pages=1, parent_version=None."
+}

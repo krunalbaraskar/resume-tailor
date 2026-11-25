@@ -7,7 +7,12 @@ import pytest
 from google.genai import errors, types
 
 from resumepilot_api.adapters.gemini_llm import GeminiLLM
-from resumepilot_api.ports.llm import LLMError, LLMRefusedError
+from resumepilot_api.ports.llm import (
+    LLMBusyError,
+    LLMError,
+    LLMQuotaError,
+    LLMRefusedError,
+)
 
 
 def reply(text="", finish=types.FinishReason.STOP, block=None):
@@ -21,19 +26,24 @@ def reply(text="", finish=types.FinishReason.STOP, block=None):
 
 
 class FakeModels:
-    def __init__(self, responses=None, error=None):
+    """`error` is raised on every call, or only on the first `fail_times` calls when that is set."""
+
+    def __init__(self, responses=None, error=None, fail_times=None):
         self.responses, self.error, self.calls = responses or [], error, []
+        self.fail_times = fail_times
+
+    def _maybe_fail(self):
+        if self.error and (self.fail_times is None or len(self.calls) <= self.fail_times):
+            raise self.error
 
     async def generate_content(self, **kwargs):
         self.calls.append(kwargs)
-        if self.error:
-            raise self.error
+        self._maybe_fail()
         return self.responses[0]
 
     async def generate_content_stream(self, **kwargs):
         self.calls.append(kwargs)
-        if self.error:
-            raise self.error
+        self._maybe_fail()
 
         async def gen():
             for r in self.responses:
@@ -44,6 +54,7 @@ class FakeModels:
 
 def make_llm(models: FakeModels, **kwargs) -> GeminiLLM:
     client = SimpleNamespace(aio=SimpleNamespace(models=models))
+    kwargs.setdefault("retry_delays", (0, 0, 0))  # tests must not really wait
     return GeminiLLM("k", "gemini-3.6-flash", client=client, **kwargs)
 
 
@@ -88,6 +99,155 @@ async def test_refusals_are_reported():
     prompt_blocked = FakeModels([reply("", block=types.BlockedReason.SAFETY)])
     with pytest.raises(LLMRefusedError):
         _ = [p async for p in make_llm(prompt_blocked).stream(system="S", messages=MSGS, max_tokens=9)]
+
+
+BUSY = errors.APIError(503, {"error": {"message": "This model is currently experiencing high demand."}})
+
+
+async def test_a_temporary_overload_is_retried_until_it_succeeds():
+    models = FakeModels([reply("OK")], error=BUSY, fail_times=2)
+    assert await make_llm(models).complete(system="S", messages=MSGS, max_tokens=9) == "OK"
+    assert len(models.calls) == 3  # two overloaded answers, then success
+
+    models = FakeModels([reply("Hel"), reply("lo")], error=BUSY, fail_times=1)
+    pieces = [p async for p in make_llm(models).stream(system="S", messages=MSGS, max_tokens=9)]
+    assert pieces == ["Hel", "lo"] and len(models.calls) == 2
+
+
+async def test_a_lasting_overload_becomes_a_busy_error_after_the_retries():
+    models = FakeModels(error=BUSY)
+    with pytest.raises(LLMBusyError):
+        await make_llm(models).complete(system="S", messages=MSGS, max_tokens=9)
+    assert len(models.calls) == 4  # the first try plus three retries
+    with pytest.raises(LLMBusyError):
+        _ = [p async for p in make_llm(FakeModels(error=BUSY)).stream(system="S", messages=MSGS, max_tokens=9)]
+
+
+async def test_real_errors_are_not_retried():
+    bad_request = errors.APIError(400, {"error": {"message": "invalid argument"}})
+    models = FakeModels(error=bad_request)
+    with pytest.raises(LLMError) as info:
+        await make_llm(models).complete(system="S", messages=MSGS, max_tokens=9)
+    assert not isinstance(info.value, LLMBusyError) and len(models.calls) == 1
+
+
+async def test_a_stream_is_not_restarted_once_text_has_reached_the_user():
+    class DropsMidway(FakeModels):
+        async def generate_content_stream(self, **kwargs):
+            self.calls.append(kwargs)
+
+            async def gen():
+                yield reply("partial ")
+                raise BUSY
+
+            return gen()
+
+    models = DropsMidway()
+    got = []
+    with pytest.raises(LLMBusyError):
+        async for piece in make_llm(models).stream(system="S", messages=MSGS, max_tokens=9):
+            got.append(piece)
+    assert got == ["partial "] and len(models.calls) == 1  # no duplicate text from a restart
+
+
+# --- a used-up daily quota (the free tier's "requests per day") ------------------------------
+
+DAILY_QUOTA = errors.APIError(
+    429,
+    {
+        "error": {
+            "code": 429,
+            "message": (
+                "You exceeded your current quota.\n* Quota exceeded for metric: "
+                "generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 20, "
+                "model: gemini-3.6-flash, description: Generate content requests per day limit "
+                "exceeded on Free Tier.\nPlease retry in 11h48m0.79s."
+            ),
+            "status": "RESOURCE_EXHAUSTED",
+            "details": [
+                {"violations": [{"quotaId": "GenerateRequestsPerDayPerProjectPerModel-FreeTier"}]},
+                {"retryDelay": "42480s"},
+            ],
+        }
+    },
+)
+PER_MINUTE = errors.APIError(
+    429,
+    {"error": {"code": 429, "message": "Quota exceeded: requests per minute. Please retry in 3s.",
+               "details": [{"retryDelay": "3s"}]}},
+)
+
+
+async def test_a_daily_quota_fails_at_once_with_a_clear_message_and_is_not_retried():
+    models = FakeModels(error=DAILY_QUOTA)
+    with pytest.raises(LLMQuotaError) as info:
+        await make_llm(models).complete(system="S", messages=MSGS, max_tokens=9)
+    assert len(models.calls) == 1  # waiting seconds cannot fix a daily limit
+    message = info.value.user_message
+    assert "20 requests per day" in message and "gemini-3.6-flash" in message
+    assert "free tier" in message and "11h 48m" in message
+    assert info.value.retry_after == pytest.approx(42480, abs=1)
+
+
+async def test_once_the_quota_is_known_to_be_used_up_google_is_not_asked_again():
+    models = FakeModels(error=DAILY_QUOTA)
+    llm = make_llm(models)
+    for _ in range(3):
+        with pytest.raises(LLMQuotaError):
+            await llm.complete(system="S", messages=MSGS, max_tokens=9)
+    assert len(models.calls) == 1  # the later two failed instantly, without a request
+    with pytest.raises(LLMQuotaError):
+        _ = [p async for p in llm.stream(system="S", messages=MSGS, max_tokens=9)]
+    assert len(models.calls) == 1
+
+
+async def test_a_per_minute_limit_is_retried_but_a_daily_one_is_not():
+    models = FakeModels([reply("OK")], error=PER_MINUTE, fail_times=1)
+    assert await make_llm(models).complete(system="S", messages=MSGS, max_tokens=9) == "OK"
+    assert len(models.calls) == 2
+
+
+class PerModelModels(FakeModels):
+    """Fails for the models in `broken`, works for the others."""
+
+    def __init__(self, broken, error, responses):
+        super().__init__(responses)
+        self.broken, self.err, self.models_used = broken, error, []
+
+    def _maybe_fail(self):
+        if self.calls[-1]["model"] in self.broken:
+            raise self.err
+
+
+async def test_a_fallback_model_is_used_when_the_main_model_is_out_of_quota():
+    models = PerModelModels({"gemini-3.6-flash"}, DAILY_QUOTA, [reply("from the fallback")])
+    llm = make_llm(models, fallback_models=("gemini-other-flash",))
+    assert await llm.complete(system="S", messages=MSGS, max_tokens=9) == "from the fallback"
+    assert [c["model"] for c in models.calls] == ["gemini-3.6-flash", "gemini-other-flash"]
+    # the next request goes straight to the model that works
+    assert await llm.complete(system="S", messages=MSGS, max_tokens=9) == "from the fallback"
+    assert [c["model"] for c in models.calls][2:] == ["gemini-other-flash"]
+    # ...and streaming falls back the same way
+    pieces = [p async for p in llm.stream(system="S", messages=MSGS, max_tokens=9)]
+    assert pieces == ["from the fallback"]
+
+
+async def test_when_every_model_is_out_of_quota_the_error_says_so():
+    models = PerModelModels({"gemini-3.6-flash", "gemini-other-flash"}, DAILY_QUOTA, [reply("x")])
+    llm = make_llm(models, fallback_models=("gemini-other-flash",))
+    with pytest.raises(LLMQuotaError):
+        await llm.complete(system="S", messages=MSGS, max_tokens=9)
+
+
+def test_google_error_text_is_read_correctly():
+    from resumepilot_api.adapters.gemini_llm import _format_wait, _retry_seconds
+
+    assert _retry_seconds("... 'retryDelay': '42480s'}") == 42480
+    assert _retry_seconds("Please retry in 11h48m0.79s.") == pytest.approx(42480.79)
+    assert _retry_seconds("Please retry in 37s") == 37
+    assert _retry_seconds("no hint here") is None
+    assert _format_wait(42480) == "in about 11h 48m" and _format_wait(90) == "in about 2 min"
+    assert _format_wait(20) == "in under a minute" and _format_wait(None) == "later"
 
 
 async def test_api_errors_become_llm_errors():

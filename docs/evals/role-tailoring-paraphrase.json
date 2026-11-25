@@ -1,0 +1,58 @@
+{
+  "phase": "candidate",
+  "model_choice": "local",
+  "request": "Align my resume to this job description, choose the two most relevant projects, and prioritize the strongest technical results. Keep it to one page.",
+  "cases": [
+    {
+      "passed": true,
+      "failures": [],
+      "pages": 1,
+      "projects": [
+        "Task Service API",
+        "Event Delivery Service"
+      ],
+      "skills": [
+        "FastAPI",
+        "PostgreSQL",
+        "Redis",
+        "Docker",
+        "REST APIs",
+        "Python"
+      ],
+      "project_bullets": {
+        "Task Service API": [
+          "Built a FastAPI REST service with PostgreSQL transactions, JWT authentication and request validation.",
+          "Implemented Redis caching and integration tests, sustaining 1,200 requests per second at 95 ms p95 latency."
+        ],
+        "Event Delivery Service": [
+          "Developed an asynchronous Python webhook service with retry queues, idempotency keys and PostgreSQL persistence.",
+          "Containerized the service with Docker and tested recovery from failed deliveries across 20,000 events."
+        ]
+      },
+      "work_bullets": [
+        "Built FastAPI services with PostgreSQL and Redis caching, reducing API response time by 35%.",
+        "Added unit tests and Docker deployment checks for Python services."
+      ],
+      "profile": "backend",
+      "elapsed_seconds": 8.12,
+      "status_stages": [
+        "guard",
+        "route",
+        "retrieve",
+        "generate",
+        "verify",
+        "compile"
+      ],
+      "negative_repository_and_planned_context_checked": true,
+      "warnings": []
+    }
+  ],
+  "passed": true,
+  "different_projects_across_roles": true,
+  "summary": {
+    "profiles": 1,
+    "passed_profiles": 1,
+    "distinct_selected_project_sets": 1,
+    "expected_distinct_project_sets": 1
+  }
+}

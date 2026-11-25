@@ -52,14 +52,14 @@ async def retrieve(
 
     # 1. meaning: nearest vectors by cosine distance
     query_vec = await embedder.embed(query)
-    vec_ids = (
-        await db.scalars(
-            select(Chunk.id)
-            .where(*owned)
-            .order_by(Chunk.embedding.cosine_distance(query_vec))
-            .limit(CANDIDATES_PER_SEARCH)
+    distance = Chunk.embedding.cosine_distance(query_vec)
+    vec_rows = (
+        await db.execute(
+            select(Chunk.id, distance).where(*owned).order_by(distance).limit(CANDIDATES_PER_SEARCH)
         )
     ).all()
+    vec_ids = [row[0] for row in vec_rows]
+    distances = {row[0]: float(row[1]) for row in vec_rows}
 
     # 2. keywords: Postgres full-text search, ranked by relevance
     fts_ids: list[uuid.UUID] = []
@@ -78,6 +78,7 @@ async def retrieve(
         )
 
     # 3. merge, then load the winners (filtering by owner again as defence in depth)
+    keyword_ids = set(fts_ids)
     top_ids = rrf_merge([list(vec_ids), fts_ids])[:top_k]
     if not top_ids:
         return []
@@ -96,7 +97,26 @@ async def retrieve(
             filename=by_id[cid][1],
             section_name=by_id[cid][0].section_name,
             page_num=by_id[cid][0].page_num,
+            distance=distances.get(cid),
+            keyword_hit=cid in keyword_ids,
         )
         for cid in top_ids
         if cid in by_id
     ]
+
+
+SHORT_QUESTION_WORDS = 25
+
+
+def is_relevant(evidence: Sequence[Evidence], question: str, max_distance: float) -> bool:
+    """Did the user's files actually match the question?
+
+    Retrieval always returns the "closest" chunks, even for an unrelated question, so we check
+    the match itself: a chunk whose meaning is close enough, or (for a short question) one that
+    contains the question's own words. A long message's words prove nothing, so only distance
+    counts for it."""
+    distances = [e.distance for e in evidence if e.distance is not None]
+    if distances and min(distances) <= max_distance:
+        return True
+    short = len(question.split()) <= SHORT_QUESTION_WORDS
+    return short and any(e.keyword_hit for e in evidence)

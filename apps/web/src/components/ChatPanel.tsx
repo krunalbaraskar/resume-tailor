@@ -2,15 +2,19 @@
 
 import { FormEvent, KeyboardEvent, useEffect, useRef, useState } from "react";
 
-import { listMessages, streamChat, type ChatEvent, type Source } from "@/lib/api";
+import { listMessages, streamChat, type ChatEvent, type LlmChoice, type Source } from "@/lib/api";
+import { mergeHistory } from "@/lib/chatHistory";
 
 import { IconArrowUp } from "./icons";
+import Markdown from "./Markdown";
+import type { Progress } from "./ResumePanel";
 
 type ChatMsg = {
   id: string;
   role: "user" | "assistant";
   content: string;
   sources?: Source[];
+  model?: string; // which model answered, e.g. "Local · qwen2.5:7b-instruct"
   stage?: string; // what the server is doing right now (while pending)
   pending?: boolean;
   failed?: boolean;
@@ -23,9 +27,11 @@ const STAGES: Record<string, string> = {
   guard: "Checking your request…",
   route: "Choosing the task…",
   retrieve: "Searching your files…",
+  edit: "Applying your edit to this version?",
   generate: "Writing…",
   verify: "Checking every fact against your files…",
   compile: "Building the PDF…",
+  fit: "Fitting it to the page limit…",
 };
 
 let localId = 0;
@@ -36,13 +42,20 @@ export default function ChatPanel({
   command,
   onOutput,
   onBusyChange,
+  onProgress,
+  llm,
+  baseOutputId,
 }: {
   sessionId: string;
   command: ChatCommand | null;
   onOutput: (outputId: string) => void;
   onBusyChange?: (busy: boolean) => void;
+  onProgress?: (progress: Progress | null) => void;
+  baseOutputId?: string;
+  llm?: LlmChoice; // the model the person picked (auto, api or local)
 }) {
   const [messages, setMessages] = useState<ChatMsg[]>([]);
+  const [historyLoaded, setHistoryLoaded] = useState(false);
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const messagesBox = useRef<HTMLDivElement>(null);
@@ -50,10 +63,26 @@ export default function ChatPanel({
   const handledCommand = useRef<number | null>(null);
 
   useEffect(() => {
+    let stale = false; // set when this effect run is thrown away (dev double-run, new session)
     listMessages(sessionId)
-      .then((rows) => setMessages(rows.map((m) => ({ id: m.id, role: m.role, content: m.content }))))
-      .catch(() => setMessages([]));
-    return () => abort.current?.abort(); // leaving the page cancels any answer in flight
+      .then((rows) => {
+        if (stale) return;
+        // History goes before anything already on screen, and a message is never added twice.
+        setMessages((prev) =>
+          mergeHistory(
+            prev,
+            rows.map((m): ChatMsg => ({ id: m.id, role: m.role, content: m.content })),
+          ),
+        );
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!stale) setHistoryLoaded(true);
+      });
+    return () => {
+      stale = true;
+      abort.current?.abort(); // leaving the page cancels any answer in flight
+    };
   }, [sessionId]);
 
   useEffect(() => {
@@ -82,10 +111,18 @@ export default function ChatPanel({
     setText("");
     setBusy(true);
     abort.current = new AbortController();
+    let task: string | null = null;
 
     const onEvent = (e: ChatEvent) => {
       if (e.event === "status") {
-        patch(replyId, (m) => ({ ...m, stage: STAGES[e.data.stage] ?? m.stage }));
+        if (e.data.task_type) task = e.data.task_type;
+        const label = STAGES[e.data.stage];
+        if (label) {
+          patch(replyId, (m) => ({ ...m, stage: label }));
+          onProgress?.({ task, label });
+        }
+      } else if (e.event === "model") {
+        patch(replyId, (m) => ({ ...m, model: e.data.label }));
       } else if (e.event === "sources") {
         patch(replyId, (m) => ({ ...m, sources: e.data.sources }));
       } else if (e.event === "token") {
@@ -100,7 +137,7 @@ export default function ChatPanel({
     };
 
     try {
-      await streamChat(sessionId, question, onEvent, abort.current.signal);
+      await streamChat(sessionId, question, onEvent, abort.current.signal, llm, baseOutputId);
     } catch (err) {
       if ((err as Error).name !== "AbortError") {
         patch(replyId, (m) => ({
@@ -111,18 +148,31 @@ export default function ChatPanel({
       }
     } finally {
       patch(replyId, (m) => ({ ...m, pending: false }));
+      onProgress?.(null);
       setBusy(false);
     }
   }
 
-  // The page's action buttons ("Tailor my resume", ...) arrive as commands.
+  // The page's action buttons ("Build resume", ...) arrive as commands. They wait for the
+  // history to load, so the earlier messages and the new ones can never overwrite each other.
   useEffect(() => {
-    if (command && handledCommand.current !== command.id) {
+    if (command && historyLoaded && handledCommand.current !== command.id) {
       handledCommand.current = command.id;
       void send(command.text);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [command]);
+  }, [command, historyLoaded]);
+
+  /** Send the same question again. The failed reply and the message it answered were never saved,
+   *  so both are removed from the screen first and the question goes out fresh. */
+  function retry(replyId: string) {
+    if (busy) return;
+    const at = messages.findIndex((m) => m.id === replyId);
+    const asked = at > 0 ? messages[at - 1] : null;
+    if (!asked || asked.role !== "user") return;
+    setMessages((prev) => prev.filter((m) => m.id !== replyId && m.id !== asked.id));
+    void send(asked.content);
+  }
 
   function onSubmit(e: FormEvent) {
     e.preventDefault();
@@ -137,20 +187,31 @@ export default function ChatPanel({
   }
 
   return (
-    <div className="ask-card">
+    <div className="chat">
       <div className="messages" ref={messagesBox} aria-live="polite">
-        {messages.length === 0 && (
+        {messages.length === 0 && historyLoaded && (
           <p className="empty">
-            Ask about your own experience, for example “Which of my projects used FastAPI?”, or use
-            the action buttons above.
+            Ask for your resume, your skill gaps or interview prep, or ask about your own experience,
+            for example “Which of my projects used FastAPI?”.
           </p>
         )}
         {messages.map((m) => (
           <div key={m.id} className={`bubble ${m.role} ${m.failed ? "failed" : ""}`}>
             {m.pending && !m.content && <span className="stage">{m.stage ?? "Thinking…"}</span>}
-            {m.content && <div className="text">{m.content}</div>}
+            {m.content &&
+              (m.role === "assistant" && !m.failed ? (
+                <Markdown text={m.content} />
+              ) : (
+                <div className="text">{m.content}</div>
+              ))}
             {m.pending && m.content && <span className="cursor" aria-hidden="true" />}
-            {m.sources && m.sources.length > 0 && !m.pending && (
+            {m.model && !m.pending && !m.failed && <div className="model-tag">{m.model}</div>}
+            {m.failed && !m.pending && (
+              <button className="btn retry" onClick={() => retry(m.id)} disabled={busy}>
+                Try again
+              </button>
+            )}
+            {m.sources && m.sources.length > 0 && !m.pending && !m.failed && (
               <details className="sources">
                 <summary>{m.sources.length} sources used</summary>
                 <ul>
