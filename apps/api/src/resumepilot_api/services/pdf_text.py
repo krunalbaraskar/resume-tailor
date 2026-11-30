@@ -31,10 +31,25 @@ HEADINGS = set(SECTION_ALIASES)
 BULLET = re.compile(r"^\s*(?:[•●▪◦‣∙·■□►➢✓✔*–—-]|[\x80-\x9f]|[-])\s*")
 
 
+# Names that start a section only as part of a combined heading ("Projects & Open Source").
+_COMBINED_ONLY = {"open source", "open-source", "open source contributions", "honours", "awards"}
+
+
 def heading_section(line: str) -> str | None:
     """The section a heading line starts, or None when the line is not a known heading."""
     # "# Education" is how parsed upload text marks headings (see source_text below).
-    return SECTION_ALIASES.get(" ".join(line.casefold().lstrip("# ").rstrip(": ").split()))
+    title = " ".join(line.lstrip("# ").rstrip(": ").split())
+    if section := SECTION_ALIASES.get(title.casefold()):
+        return section
+    # A combined heading ("Projects & Open Source", "Awards and Achievements"): every part must
+    # be a known name and every word capitalised, so a wrapped bullet line never matches.
+    parts = re.split(r"\s+(?:&|and)\s+|\s*/\s*", title, flags=re.IGNORECASE)
+    if len(parts) != 2 or not all(word[:1].isupper() for part in parts for word in part.split()):
+        return None
+    names = [part.casefold() for part in parts]
+    if names[0] in SECTION_ALIASES and (names[1] in SECTION_ALIASES or names[1] in _COMBINED_ONLY):
+        return SECTION_ALIASES[names[0]]
+    return None
 
 
 def logical_lines(text: str) -> list[str]:
@@ -50,7 +65,7 @@ def logical_lines(text: str) -> list[str]:
         line = raw.strip()
         if not line:
             continue
-        heading = line.casefold().rstrip(":") in HEADINGS
+        heading = heading_section(line) is not None
         bullet = bool(BULLET.match(line))
         columns = bool(re.search(r"\S\s{3,}\S", line))
         if continuing and not (heading or bullet or columns):
@@ -64,6 +79,6 @@ def logical_lines(text: str) -> list[str]:
 def source_text(text: str) -> str:
     # Explicit headings make section splitting work with title-case PDF headings too.
     return "\n".join(
-        "# " + line if line.casefold().rstrip(":") in HEADINGS else line
+        "# " + line.lstrip("# ") if heading_section(line) else line
         for line in logical_lines(text)
     )
