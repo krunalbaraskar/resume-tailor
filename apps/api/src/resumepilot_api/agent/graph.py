@@ -58,6 +58,7 @@ from resumepilot_api.services.grounding import safe_source
 from resumepilot_api.services.guard import RequestIntent, check_scope
 from resumepilot_api.services.parsing import ParseError
 from resumepilot_api.services.removal_targets import tokens
+from resumepilot_api.services.resume_editor import names_a_part
 from resumepilot_api.services.resume_edits import resume_entries
 from resumepilot_api.services.resume_import import import_uploaded_resume
 from resumepilot_api.services.skill_gaps import GapError, compare_requirements
@@ -176,6 +177,11 @@ async def guard(state: ChatState, config: RunnableConfig) -> ChatState:
         use_uploaded_source = False
         if intent.clarification:
             return {"canned": (intent.clarification, "clarify")}
+        if (intent.edit == "restore" and current and not selected_incomplete and names_a_part(current, state["question"])
+                and not any(word.startswith("version") for word in tokens(state["question"]))):
+            # Restoring everything would discard the other sections. The request names one part,
+            # so the editor decides what that part should say.
+            intent = intent.model_copy(update={"edit": "rewrite", "target_pages": None})
         if intent.edit == "restore":
             # A model may nominate any visible version number. Honor it only when the user
             # actually requested that version; a generic restore always uses the newest complete one.

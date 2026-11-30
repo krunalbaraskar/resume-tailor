@@ -28,7 +28,7 @@ from resumepilot_api.domain.latex_render import (
     render_tex,
     split_preamble,
 )
-from resumepilot_api.domain.resume import Resume, SkillGroup
+from resumepilot_api.domain.resume import Layout, Resume, SkillGroup
 from resumepilot_api.domain.saved_resume import SavedResumeError, output_resume
 from resumepilot_api.ports.compiler import CompileError, CompilerPort
 from resumepilot_api.ports.embedder import EmbedderPort
@@ -48,11 +48,16 @@ from resumepilot_api.services.grounding import contains_skill
 from resumepilot_api.services.guard import RequestIntent
 from resumepilot_api.services.parsing import ParseError
 from resumepilot_api.services.removal_targets import extract_targets, resolve_targets
+from resumepilot_api.services.resume_editor import (
+    apply_layout,
+    nothing_changed_reply,
+    page_fill,
+    plan_edit,
+)
 from resumepilot_api.services.resume_edits import (
     EditError,
     apply_selection_edit,
     assert_fit_preserves_entries,
-    assert_preserved_content,
     trim_to_limit_step,
 )
 from resumepilot_api.services.resume_import import (
@@ -62,6 +67,7 @@ from resumepilot_api.services.retrieval import retrieve
 from resumepilot_api.services.role_tailoring import RolePlanError, select_for_role
 from resumepilot_api.services.source_documents import original_source_text
 from resumepilot_api.services.source_extraction import enrich_inventory
+from resumepilot_api.services.structured import StructuredOutputError
 from resumepilot_api.services.tailoring import (
     TailorError,
     check_facts,
@@ -275,7 +281,11 @@ async def tailor_events(
     # Fresh builds and recovery start here; ordinary edits keep their selected snapshot.
     imported = None
     base_file = next((file for file in source_files if file.kind == "base"), None)
-    if base_file and (use_uploaded_source or not previous):
+    # A change to the current version is reasoned about over ALL the material: the uploaded
+    # resume, every documented fact and retrieved passages (see services/resume_editor.py).
+    editing = bool(previous and intent and intent.edit in ("rewrite", "none") and not use_uploaded_source
+                   and not (intent.edit == "none" and intent.target_pages))
+    if base_file and (use_uploaded_source or editing or not previous):
         try:
             imported = await import_uploaded_resume(base_file)
         except (OSError, ParseError, ValueError):
@@ -334,7 +344,7 @@ async def tailor_events(
     if not selection_edit:
         try:
             source_text = await original_source_text(source_files)
-            if not previous:
+            if not previous or editing:
                 documents = await load_source_documents(source_files)
                 # The uploaded resume is never silently dropped: what the layout parser can't
                 # place (or a whole unreadable upload) is read by the verified extractor.
@@ -356,8 +366,11 @@ async def tailor_events(
                 log.warning("AI quota used up: %s", exc.user_message)
                 yield "error", {"message": prompts.quota_message(exc.user_message)}
                 return
-    role_path = bool(not selection_edit and inventory and inventory.entries)
-    if not selection_edit and not role_path:
+    role_path = bool(not selection_edit and not editing and inventory and inventory.entries)
+    if editing:
+        async with SessionLocal() as db:
+            evidence = await retrieve(db, embedder, question, session_id=session_id, user_id=user_id, top_k=6)
+    elif not selection_edit and not role_path:
         # Free-form fallback (no structured entries, or a rewrite of an existing version):
         # this is the only builder that reads retrieved chunks.
         async with SessionLocal() as db:
@@ -372,7 +385,7 @@ async def tailor_events(
     # A model with a small context window (a local one) gets a prompt that fits it. Without this
     # it would silently ignore whatever doesn't fit, which is how it loses the job description.
     budget = getattr(llm, "input_char_budget", None)
-    if budget:
+    if budget and not editing:
         room = max(budget - TAILOR_PROMPT_OVERHEAD, 6_000)
         previous_chars = len(json.dumps(previous)) if previous else 0
         if previous and not selection_edit:
@@ -383,7 +396,7 @@ async def tailor_events(
         evidence = fit_evidence(
             evidence, budget, TAILOR_PROMPT_OVERHEAD + len(jd) + len(base_text or "") + previous_chars
         )
-    if not evidence and not selection_edit and not role_path and imported is None:
+    if not evidence and not selection_edit and not role_path and not editing and imported is None:
         async for event in canned_events(user_id, session_id, question, prompts.NO_EVIDENCE, "tailor"):
             yield event
         return
@@ -395,14 +408,60 @@ async def tailor_events(
             ]
         }
 
-    yield "status", {"stage": "edit" if selection_edit else "generate"}
+    yield "status", {"stage": "edit" if selection_edit or editing else "generate"}
     if not selection_edit:
         used_model.set(None)
     links = extract_links(base_tex)
     role_selection = None
     rewrite = None
+    edited = None
+    page_limit = 1
+    edit_template = base_tex
+
+    async def measure(candidate: Resume) -> int | None:
+        """Pages of a candidate layout, on the same template the saved version will use."""
+        nonlocal edit_template
+        if compiler is None:
+            return None
+        try:
+            return count_pages(await compiler.compile(render_tex(candidate, edit_template)))
+        except CompileError:
+            if edit_template is None:
+                return None
+            edit_template = None
+            return await measure(candidate)
+
     try:
-        if selection_edit:
+        if editing:
+            current = Resume.model_validate(previous)
+            page_limit = count_pages(previous_output.pdf) or 1 if previous_output.pdf else 1
+            fill = page_fill(previous_output.pdf)
+            edited = await plan_edit(
+                llm, current, inventory, evidence, question, complete_jd,
+                {"pages": page_limit, "percent_filled": round(fill * 100) if fill is not None else None,
+                 "text_size_percent": current.layout.scale, "compact": current.layout.compact},
+                edit_history or [])
+            resume = edited.resume
+            # Extra content may need the compact layout to stay on the same page.
+            if (resume.model_dump() != previous and not (edited.fill_page or target_pages)
+                    and not resume.layout.compact and ((await measure(resume)) or 0) > page_limit):
+                resume = resume.model_copy(update={"layout": Layout(compact=True)}, deep=True)
+            if edited.fill_page or edited.text_size != "unchanged":
+                resume = await apply_layout(resume, edited.text_size, edited.fill_page, measure, page_limit)
+                if resume.layout != current.layout:
+                    edited.summary.append("adjusted the text size and spacing")
+            if resume.model_dump() == previous:
+                if edited.fill_page or edited.text_size != "unchanged":
+                    answer = (f"The page can't hold larger text: version {previous_output.version} already uses the largest size "
+                              f"that fits on {page_limit} page{'s' if page_limit != 1 else ''}. Nothing was changed."
+                              if compiler is not None else
+                              "I couldn't measure the page because no PDF compiler is available, so nothing was changed.")
+                else:
+                    answer = nothing_changed_reply(current, inventory, question, edited.goal, edited.reverted)
+                async for event in canned_events(user_id, session_id, question, answer, "tailor"):
+                    yield event
+                return
+        elif selection_edit:
             resume = apply_selection_edit(previous, intent)
         elif role_path:
             role_selection = await select_for_role(llm, inventory, complete_jd, question, target_pages=target_pages)
@@ -415,11 +474,15 @@ async def tailor_events(
             ensure_listed(resume, inventory, resume.emphasis)
         else:
             resume = await generate_resume(
-                llm, jd, evidence, question, links, base_text, previous, target_pages, grounding_text=source_text
+                llm, jd, evidence, question, links, base_text, None, target_pages, grounding_text=source_text
             )
     except EditError as exc:
         async for event in canned_events(user_id, session_id, question, str(exc), "clarify"):
             yield event
+        return
+    except StructuredOutputError as exc:
+        log.warning("Resume edit could not be planned: %s", exc)
+        yield "error", {"message": "I couldn't work out a reliable edit for that request. Nothing was changed. Please try again or rephrase it."}
         return
     except RolePlanError as exc:
         log.warning("Role-specific selection was not publishable: %s", exc)
@@ -453,27 +516,20 @@ async def tailor_events(
     # don't re-extract or restore source bullets that the user deliberately removed.
     # Source-ID selection already materializes exact, locally owned facts. A second
     # full-text rewrite/check would erase valid editorial choices or duplicate the base.
-    checked = None if selection_edit or role_selection else check_facts(resume, "\n\n".join([source_text, *links]))
+    checked = None if selection_edit or editing or role_selection else check_facts(resume, "\n\n".join([source_text, *links]))
     warnings = [*notices, *(role_selection.warnings if role_selection else []), *(list(checked.warnings) if checked else [])]
     if selection_edit and previous_output and not previous_output.resume:
         warnings.append(f"Recovered the saved resume content from version {previous_output.version}.")
     final = checked.resume if checked else resume
-    if not selection_edit and not role_selection:
+    if not selection_edit and not editing and not role_selection:
         # The free-form builder writes the whole resume; it must not lose the essentials.
-        final = keep_essentials(final, imported.resume if imported else
-                                Resume.model_validate(previous) if previous else None)
+        final = keep_essentials(final, imported.resume if imported else None)
     if not final.header.name.strip() and not selection_edit:
         warnings.append(
             "Your name and contact details are missing: no resume was uploaded to this session. Upload your resume "
             "(PDF or .tex) so your header and education are included." if base_file is None else
             f"Your name and contact details couldn't be read from {base_file.filename}. Make sure your name is the "
             "first line of the resume, followed by your contact line.")
-    if previous and not selection_edit:
-        try:
-            assert_preserved_content(previous, final)
-        except EditError as exc:
-            yield "error", {"message": str(exc)}
-            return
     if incomplete_reason(final):
         async for event in canned_events(user_id, session_id, question, "The model returned an incomplete draft, so no new resume was saved. Your existing versions are unchanged.", "tailor"):
             yield event
@@ -512,6 +568,10 @@ async def tailor_events(
             if pdf is None:
                 warnings.append("The PDF could not be built. The .tex source was saved.")
 
+    if editing and pdf is not None and not target_pages and (count_pages(pdf) or 0) > page_limit:
+        warnings.append(f"This version now runs past {page_limit} page{'s' if page_limit != 1 else ''}. "
+                        "Ask to make it fit if you need the shorter length.")
+
     # A requested page limit is checked on the real PDF, not trusted to the model: if the resume
     # is still too long, the least valuable content is removed one piece at a time and rebuilt.
     pages = count_pages(pdf) if pdf is not None and target_pages else None
@@ -523,6 +583,7 @@ async def tailor_events(
             compact_pages = count_pages(compact_pdf)
             if compact_pages is not None and compact_pages <= pages:
                 tex, pdf, pages, compact_layout = compact_tex, compact_pdf, compact_pages, True
+                final.layout = Layout(compact=True)
                 if page_limit_requested:
                     warnings.append("Used compact spacing and 10pt body text for the page limit.")
         except CompileError:
@@ -565,7 +626,8 @@ async def tailor_events(
             return
 
     if selection_edit and previous_output and not restoring and previous_output.pdf is not None and final.model_dump() == previous and tex == previous_output.tex:
-        answer = " ".join(notices + [f"Version {previous_output.version} already satisfies this request. No new version was needed."])
+        answer = " ".join(notices + [(f"Version {previous_output.version} already fits that length. No new version was needed. "
+                                      "To change its content, text size or spacing, tell me what you want different.")])
         async for event in canned_events(user_id, session_id, question, answer, "tailor"):
             yield event
         return
@@ -604,6 +666,15 @@ async def tailor_events(
     answer = (f"Restored your original uploaded resume as version {version}." if uploaded_restore else
               f"Restored the complete resume from version {previous_output.version} as version {version}."
               if restoring else f"Your tailored resume (version {version}) is ready.")
+    if edited:
+        answer = f"Version {version} is ready: " + "; ".join(edited.summary or ["updated as you asked"]) + "."
+        if edited.reverted:
+            answer += (f" Kept the original wording of {edited.reverted} line{'s' if edited.reverted != 1 else ''} "
+                       "because the new wording added details not in your files.")
+        reached = page_fill(pdf) if edited.fill_page else None
+        if reached is not None and reached < 0.9:
+            answer += (f" The text is as large as it should go, and about {round((1 - reached) * 100)}% of the page is "
+                       "still free. Adding more of your documented content would fill it.")
     if role_selection:
         available_projects = sum(entry.section == "projects" for entry in inventory.entries)
         if available_projects:

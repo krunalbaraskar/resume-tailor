@@ -31,6 +31,8 @@ class IntentDecision(BaseModel):
 
     model_config = ConfigDict(extra="ignore", strict=True)
 
+    # Stated first, so the model works out the goal before it commits to an action.
+    goal: str = Field(default="", max_length=400)
     allowed: bool
     task: Literal["tailor", "gap", "prep", "qa"]
     edit: Literal["none", "fit", "remove", "rewrite", "rebuild", "restore"] = "none"

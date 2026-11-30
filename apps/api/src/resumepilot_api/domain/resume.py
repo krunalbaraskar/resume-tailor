@@ -59,6 +59,13 @@ class Achievement(ResumeModel):
     date: str = Field(default="", max_length=40)
 
 
+class Layout(ResumeModel):
+    """How the document is typeset. Never content: changing it cannot add or drop a fact."""
+    compact: bool = False  # 10pt body, used when a page limit needs it
+    scale: int = Field(default=100, ge=100, le=120)  # text size in percent of the template's
+    spacing: int = Field(default=0, ge=0, le=8)  # extra points between sections and bullets
+
+
 class Resume(ResumeModel):
     header: Header = Field(default_factory=Header)
     education: list[Education] = Field(default_factory=list, max_length=8)
@@ -69,3 +76,5 @@ class Resume(ResumeModel):
     # The candidate's documented skills that the JD asks for. Computed by code (never by the
     # model); the renderer lists them first and sets them in bold.
     emphasis: list[Skill] = Field(default_factory=list, max_length=20)
+    # Kept with the content so a later edit doesn't undo a text size the user asked for.
+    layout: Layout = Field(default_factory=Layout)

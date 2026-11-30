@@ -7,7 +7,7 @@ Safety: every value coming from the model or the user's files goes through `esc(
 import re
 import unicodedata
 
-from resumepilot_api.domain.resume import Resume
+from resumepilot_api.domain.resume import Achievement, Layout, Resume
 
 # The macros our body uses. A user template must define all of them to be reused.
 REQUIRED_MACROS = (
@@ -281,14 +281,40 @@ def heading_tech(tech: list[str], wanted: set[str], budget: int) -> list[str]:
     ordered = sorted(tech, key=lambda t: t.casefold() not in wanted)
     shown, used = [], 0
     for item in ordered:
-        if shown and used + len(item) + 2 > budget:
+        if shown and used + len(item) > budget:  # the last item has no separator after it
             break
         shown.append(item)
         used += len(item) + 2
     return shown
 
 
-def render_body(resume: Resume) -> str:
+MAX_BOLD_ACHIEVEMENT = 60  # a longer title without a description is a sentence, not a label
+
+
+def _achievement(a: Achievement, legacy: bool = False) -> str:
+    date = rf" \hfill {esc(a.date)}" if a.date.strip() else ""
+    if a.description.strip() or legacy:
+        desc = f" {esc(a.description)}" if a.description.strip() else ""
+        return rf"    \item \textbf{{{esc(a.title)}:}}{desc}{date}"
+    title = esc(a.title)
+    if len(a.title) <= MAX_BOLD_ACHIEVEMENT:
+        title = rf"\textbf{{{title}}}"
+    return rf"    \item {title}{date}"
+
+
+def _stack_room(name: str, layout: Layout) -> int:
+    return HEADING_TECH_CHARS - len(name) * layout.scale // 100
+
+
+def keeps_stacks(resume: Resume, layout: Layout) -> bool:
+    """Would this text size still show every technology the normal size shows?"""
+    wanted = {t.strip().casefold() for t in resume.emphasis}
+    return all(heading_tech(p.tech, wanted, _stack_room(p.name, layout))
+               == heading_tech(p.tech, wanted, _stack_room(p.name, Layout())) for p in resume.projects)
+
+
+def render_body(resume: Resume, *, legacy_achievements: bool = False) -> str:
+    """`legacy_achievements` reproduces documents saved when every title ended in a colon."""
     out = _header(resume)
     known = [item for group in resume.skills for item in group.items] + [t for p in resume.projects for t in p.tech]
     pattern = _emphasis_pattern(resume.emphasis, known)
@@ -318,7 +344,7 @@ def render_body(resume: Resume) -> str:
             name = rf"\textbf{{{esc(p.name)}}}"
             if safe_url(p.url):
                 name = rf"\textbf{{\underline{{\href{{{safe_url(p.url)}}}{{{esc(p.name)}}}}}}}"
-            shown_tech = heading_tech(p.tech, wanted, budget=HEADING_TECH_CHARS - len(p.name))
+            shown_tech = heading_tech(p.tech, wanted, _stack_room(p.name, resume.layout))
             tech = f" $|$ \\emph{{{esc(', '.join(shown_tech))}}}" if shown_tech else ""
             out += [r"    \resumeProjectHeading", f"        {{{name}{tech}}}{{{esc(p.year)}}}",
                     *_bullets(p.bullets, pattern, wanted)]
@@ -336,22 +362,53 @@ def render_body(resume: Resume) -> str:
 
     if resume.achievements:
         out += ["", r"\section{Achievements}", r"\begin{itemize}[leftmargin=0.15in,itemsep=1pt]"]
-        for a in resume.achievements:
-            date = rf" \hfill {esc(a.date)}" if a.date.strip() else ""
-            desc = f" {esc(a.description)}" if a.description.strip() else ""
-            out.append(rf"    \item \textbf{{{esc(a.title)}:}}{desc}{date}")
+        out += [_achievement(a, legacy_achievements) for a in resume.achievements]
         out.append(r"\end{itemize}")
 
     return "\n".join(out)
 
 
+# Typesetting only: an importer reading the .tex back skips everything between these comments.
+LAYOUT_START, LAYOUT_END = "% resume-tailor layout start", "% resume-tailor layout end"
+_LAYOUT_BLOCK = re.compile(rf"^{LAYOUT_START}$.*?^{LAYOUT_END}$", re.MULTILINE | re.DOTALL)
+
+
+def without_layout(tex: str) -> str:
+    return _LAYOUT_BLOCK.sub("", tex)
+
+
+def _enlarge(layout: Layout, preamble: str) -> str:
+    """Preamble lines for a larger text size and/or looser spacing, for any template."""
+    lines = []
+    if layout.scale > 100:
+        lines.append(r"\usepackage{anyfontsize}")
+        declared = re.search(r"\\documentclass\[[^\]]*\b(10|11|12)pt\b", preamble)
+        base = {"11": (10.0, 10.95, 12.0, 14.4), "12": (10.95, 12.0, 14.4, 17.28)}.get(
+            declared[1] if declared else "10", (9.0, 10.0, 12.0, 14.4))
+        for command, size in zip(("small", "normalsize", "large", "Large"), base, strict=True):
+            points = size * layout.scale / 100
+            lines.append(rf"\renewcommand{{\{command}}}{{\fontsize{{{points:.2f}}}{{{points * 1.2:.2f}}}\selectfont}}")
+        # The stack shares one unwrappable row with the project name: it keeps its normal size, so
+        # larger text never pushes a technology off the resume.
+        lines += [r"\let\RTemph\emph",
+                  rf"\renewcommand{{\emph}}[1]{{{{\fontsize{{{base[0]:.2f}}}{{{base[0] * 1.2:.2f}}}\selectfont\RTemph{{#1}}}}}}"]
+    if layout.spacing:
+        lines += [r"\let\RTsection\section",
+                  rf"\renewcommand{{\section}}[1]{{\par\vspace{{{layout.spacing}pt}}\RTsection{{#1}}}}",
+                  r"\let\RTresumeItem\resumeItem",
+                  rf"\renewcommand{{\resumeItem}}[1]{{\RTresumeItem{{#1}}\vspace{{{layout.spacing / 2:.1f}pt}}}}"]
+    return "\n" + "\n".join([LAYOUT_START, *lines, LAYOUT_END]) + "\n" if lines else ""
+
+
 def render_tex(resume: Resume, base_tex: str | None = None, *, compact: bool = False) -> str:
     """Full document: the user's preamble (or ours) + the generated body."""
     preamble = split_preamble(base_tex)
-    if compact:
+    if compact or resume.layout.compact:
         preamble = re.sub(r"(\\documentclass\[[^\]]*)\b(?:11|12)pt\b", r"\g<1>10pt", preamble)
         preamble = preamble.replace("itemsep=1pt", "itemsep=0pt")
         preamble += "\n" + r"\renewcommand{\small}{\fontsize{10}{10.5}\selectfont}" + "\n"
+    else:
+        preamble += _enlarge(resume.layout, preamble)
     return (
         preamble
         + "\n\\begin{document}\n\n"

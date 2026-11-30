@@ -2,7 +2,11 @@
 
 import pytest
 
-from resumepilot_api.services.pdf_text import heading_section, logical_lines, source_text
+from resumepilot_api.services.pdf_text import (
+    heading_section,
+    logical_lines,
+    source_text,
+)
 
 
 @pytest.mark.parametrize(("line", "section"), [

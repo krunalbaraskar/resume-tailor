@@ -201,7 +201,8 @@ def test_page_limit_discards_stray_removal_ids_in_a_non_deletion_plan(client, ma
     assert [entry["name"] for entry in result["projects"]] == ["Amazon ML Challenge", "Task API", "Data Pipeline"]
 
 
-def test_a_generated_rewrite_that_discards_unrelated_content_is_not_saved(client, make_user, monkeypatch):
+def test_an_edit_the_model_cannot_plan_changes_nothing(client, make_user, monkeypatch):
+    """The whole resume is never regenerated for an edit, so a bad reply has nothing to discard."""
     class BadRewrite:
         async def complete(self, **kwargs):
             if kwargs["system"] == CLASSIFIER_SYSTEM:
@@ -213,7 +214,7 @@ def test_a_generated_rewrite_that_discards_unrelated_content_is_not_saved(client
     user = make_user()
     sid = seed(client, user, current_resume())
     events = chat(client, user, sid, "rephrase the summary for this role")
-    assert events[-1][0] == "error" and "unrelated resume content" in events[-1][1]["message"]
+    assert events[-1][0] == "error" and "Nothing was changed" in events[-1][1]["message"]
     assert not any(event == "output" for event, _ in events)
     assert len(client.get("/outputs", params={"session_id": sid}, headers=user.headers).json()) == 1
 

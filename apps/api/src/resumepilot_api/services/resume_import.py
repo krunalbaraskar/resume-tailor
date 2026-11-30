@@ -19,6 +19,7 @@ from dataclasses import dataclass
 
 from pydantic import ValidationError
 
+from resumepilot_api.domain.latex_render import without_layout
 from resumepilot_api.domain.latex_text import tex_layout
 from resumepilot_api.domain.resume import (
     Achievement,
@@ -246,7 +247,7 @@ def parse_tex_resume(tex: str) -> PdfParse | None:
     parser as the PDF path places each entry. Labelled links become entry URLs only on an
     exact name match, so a project repository can never become the header's GitHub.
     """
-    layout = tex_layout(tex)
+    layout = tex_layout(without_layout(tex.replace("\r\n", "\n")))
     if layout is None:
         return None
     parsed = parse_resume_rows(layout.lines, layout.header_links, strict_header=False)

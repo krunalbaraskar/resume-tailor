@@ -62,6 +62,7 @@ def assert_preserved_content(previous: dict, proposed: Resume) -> None:
 def assert_fit_preserves_entries(previous: dict, proposed: Resume) -> None:
     def without_bullets(data):
         result = Resume.model_validate(data).model_dump()
+        result.pop("layout")  # typesetting, not content
         for section in ("experience", "projects"):
             for entry in result[section]:
                 entry.pop("bullets")

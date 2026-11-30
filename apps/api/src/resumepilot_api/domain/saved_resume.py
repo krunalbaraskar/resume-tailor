@@ -133,6 +133,11 @@ def from_saved_tex(tex: str) -> Resume:
         elif section_name in ("Skills", "Achievements"):
             for line in content.splitlines():
                 item = re.match(r"\s*\\item\s+\\textbf\b", line)
+                if not item and section_name == "Achievements" and (bare := re.match(r"\s*\\item\s+", line)):
+                    # A sentence-length achievement is printed without a bold title.
+                    sentence, _, date = line[bare.end():].partition(r"\hfill")
+                    data["achievements"].append({"title": plain(sentence), "description": "", "date": plain(date)})
+                    continue
                 if not item:
                     continue
                 title, end = group(line, item.end())
@@ -146,7 +151,7 @@ def from_saved_tex(tex: str) -> Resume:
     result = Resume.model_validate(data)
     # Reconstruct exactly the visible saved body. Never quietly accept a partial parse.
     compact = lambda value: re.sub(r"\s+", "", value)
-    if compact(render_body(result)) != compact(body):
+    if compact(body) not in (compact(render_body(result)), compact(render_body(result, legacy_achievements=True))):
         raise SavedResumeError("Saved content could not be recovered losslessly")
     return result
 
