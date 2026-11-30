@@ -158,7 +158,21 @@ def test_skill_groups_with_the_same_label_print_as_one_line():
                              skills=[SkillGroup(label="Additional technologies", items=["FastAPI"]),
                                      SkillGroup(label="Additional technologies", items=["Ollama"])])
     plan = RolePlan(requirements=["x"], skill_ids=["S1.I1", "S2.I1"])
-    assert [(g.label, g.items) for g in compose_resume(plan, inv).skills] == [("Additional technologies", ["FastAPI", "Ollama"])]
+    # The internal catch-all label prints as a normal resume label.
+    assert [(g.label, g.items) for g in compose_resume(plan, inv).skills] == [("Technologies", ["FastAPI", "Ollama"])]
+
+
+def test_model_chosen_skill_labels_group_the_skills_line_but_never_add_skills():
+    from resumepilot_api.services.role_tailoring import RolePlan, compose_resume
+    from resumepilot_api.services.tailoring_inventory import TailoringInventory
+
+    inv = TailoringInventory(header=Resume().header, education=[], entries=[], achievements=[], documents=[],
+                             skills=[SkillGroup(label="Languages", items=["Python", "TypeScript"]),
+                                     SkillGroup(label="Additional technologies", items=["React", "Jest"])])
+    plan = RolePlan(requirements=["x"], skill_ids=["S2.I1", "S1.I2", "S2.I2", "S1.I1"],
+                    skill_labels={"S2.I1": "Frontend", "S1.I2": "Frontend", "S2.I2": "Testing & Tools"})
+    assert [(g.label, g.items) for g in compose_resume(plan, inv).skills] == [
+        ("Frontend", ["React", "TypeScript"]), ("Testing & Tools", ["Jest"]), ("Languages", ["Python"])]
 
 
 def test_a_jd_skill_the_candidate_documents_is_always_listed():

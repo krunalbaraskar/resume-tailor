@@ -63,6 +63,7 @@ from resumepilot_api.services.resume_import import import_uploaded_resume
 from resumepilot_api.services.skill_gaps import GapError, compare_requirements
 from resumepilot_api.services.source_extraction import enrich_inventory
 from resumepilot_api.services.tailoring_inventory import (
+    base_resume_material,
     build_inventory,
     load_source_documents,
 )
@@ -290,7 +291,8 @@ async def generate(state: ChatState, config: RunnableConfig) -> ChatState:
                 return {"canned": (prompts.NO_EVIDENCE, "gap")}
             base = next((file for file in files if file.kind == "base"), None)
             imported = await import_uploaded_resume(base) if base else None
-            inventory = build_inventory(imported.resume if imported else None, await load_source_documents(files))
+            base_resume, documents, _ = base_resume_material(imported, await load_source_documents(files))
+            inventory = build_inventory(base_resume, documents)
             await enrich_inventory(ctx.llm, inventory)
             comparison = await compare_requirements(ctx.llm, inventory, state.get("jd") or "", question, embedder=ctx.embedder)
             answer = comparison.answer

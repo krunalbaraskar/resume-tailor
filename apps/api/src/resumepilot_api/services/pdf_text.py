@@ -2,12 +2,39 @@
 
 import re
 
-HEADINGS = {
-    "education", "work experience", "experience", "employment", "projects",
-    "technical projects", "skills", "technical skills", "achievements", "awards",
-    "coursework", "relevant coursework",
+# Section heading (casefolded, without a trailing colon) -> the resume section it starts.
+# "other" sections (leadership, volunteering, ...) hold real facts the layout parser does
+# not model; they are handed to the verified extractor instead of being silently dropped.
+SECTION_ALIASES = {
+    "education": "education", "academic background": "education", "academics": "education",
+    "work experience": "experience", "experience": "experience", "employment": "experience",
+    "professional experience": "experience", "internships": "experience", "internship": "experience",
+    "work history": "experience", "industry experience": "experience",
+    "projects": "projects", "technical projects": "projects", "personal projects": "projects",
+    "academic projects": "projects", "key projects": "projects", "selected projects": "projects",
+    "skills": "skills", "technical skills": "skills", "skills and interests": "skills",
+    "skills & interests": "skills", "core skills": "skills", "technologies": "skills",
+    "achievements": "achievements", "awards": "achievements", "honors": "achievements",
+    "honors and awards": "achievements", "honours and awards": "achievements",
+    "awards and achievements": "achievements", "achievements and awards": "achievements",
+    "scholastic achievements": "achievements", "certifications": "achievements",
+    "coursework": "coursework", "relevant coursework": "coursework",
+    "positions of responsibility": "other", "leadership": "other", "extracurricular activities": "other",
+    "extra-curricular activities": "other", "extracurriculars": "other", "activities": "other",
+    "volunteer experience": "other", "volunteering": "other", "publications": "other",
+    "research experience": "other", "research": "other",
+    "summary": "summary", "professional summary": "summary", "profile": "summary", "objective": "summary",
 }
-BULLET = re.compile(r"^\s*[•●▪–—-]\s*")
+HEADINGS = set(SECTION_ALIASES)
+# Typical list markers, plus the private-use / C1-control glyphs that LaTeX icon fonts
+# (e.g. \faCircle, $\bullet$ in some encodings) extract as, such as "\x88".
+BULLET = re.compile(r"^\s*(?:[•●▪◦‣∙·■□►➢✓✔*–—-]|[\x80-\x9f]|[-])\s*")
+
+
+def heading_section(line: str) -> str | None:
+    """The section a heading line starts, or None when the line is not a known heading."""
+    # "# Education" is how parsed upload text marks headings (see source_text below).
+    return SECTION_ALIASES.get(" ".join(line.casefold().lstrip("# ").rstrip(": ").split()))
 
 
 def logical_lines(text: str) -> list[str]:

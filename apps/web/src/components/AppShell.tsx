@@ -7,6 +7,7 @@ import { ReactNode, useEffect, useRef, useState } from "react";
 import { me } from "@/lib/api";
 import { useLogout, useRequireAuth } from "@/lib/useAuth";
 
+import DeleteAccountDialog from "./DeleteAccountDialog";
 import { IconLogout, IconSessions } from "./icons";
 
 export type SectionLink = { id: string; label: string; icon: ReactNode };
@@ -29,6 +30,7 @@ export default function AppShell({
   const pathname = usePathname();
   const [email, setEmail] = useState<string | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const menu = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -110,9 +112,20 @@ export default function AppShell({
                 <button className="menu-item" role="menuitem" onClick={logout}>
                   Log out
                 </button>
+                <button
+                  className="menu-item danger"
+                  role="menuitem"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    setDeleting(true);
+                  }}
+                >
+                  Delete account
+                </button>
               </div>
             )}
           </div>
+          <DeleteAccountDialog open={deleting} onClose={() => setDeleting(false)} />
         </header>
         <div className={wide ? "page-wide" : "page-col"}>{children}</div>
       </div>

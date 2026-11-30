@@ -178,15 +178,18 @@ Return JSON {"requirement_ids": [...], "project_count": int, "primary_role": str
   software_engineering or other - the discipline of the day-to-day work, not of the company.
 - role_focus: one sentence on what this hire will build and deliver.
 - project_count: how many projects the resume should show. Normally 2; obey a number in the
-  request; 0 if the user wants no projects."""
+  request; 0 only if the user explicitly asks for no projects."""
 
 ROLE_RANK_SYSTEM = SCOPE_POLICY + """
 
 TASK: rank the candidate's evidence for this job. Input has "job_focus", ranked
 "requirements" and "entries" (jobs/projects with bullet ids and text).
 Return JSON {"ranked": [{"entry_id", "bullet_ids", "score"}]} with EVERY supplied entry once.
-- bullet_ids: that entry's 1 to 3 most relevant bullet ids, strongest first. Only ids that
-  belong to that entry.
+- bullet_ids: up to 6 of that entry's bullet ids that support this job, strongest first (fewer
+  if fewer are relevant). Only ids that belong to that entry. An entry's notes often phrase the
+  same contribution several ways (a "context" names the target role a phrasing was written
+  for): pick at most ONE bullet per piece of work, preferring the phrasing written for this
+  kind of role, and spread the picks across the entry's different pieces of work.
 - score 0-100: 90+ direct strong evidence for the primary role's key requirements; 70-89
   relevant supporting evidence; 40-69 transferable; below 40 unrelated.
 - Prefer hands-on implementation that matches the requirements and measured results over
@@ -196,11 +199,21 @@ Return JSON {"ranked": [{"entry_id", "bullet_ids", "score"}]} with EVERY supplie
 ROLE_SKILLS_SYSTEM = SCOPE_POLICY + """
 
 TASK: choose which of the candidate's documented skills to show for this job.
-Input has "job_focus", "requirements", "selected_evidence", "skills" (ids) and "achievements".
-Return JSON {"skill_ids": [...], "achievement_ids": [...]}.
-- skill_ids: 8 to 15 existing skill ids, strongest match to the requirements first. Include
-  the languages and core tools used in selected_evidence. Leave out unrelated tools.
-- achievement_ids: up to 2 relevant achievements ([] is fine).
+Input has "job_focus", "requirements", "selected_evidence", "skills" (ids), "achievements" and,
+for grouped output, "labels".
+If "labels" is supplied, return JSON {"skill_groups": [{"label", "skill_ids"}], "achievement_ids"};
+otherwise return JSON {"skill_ids": [...], "achievement_ids": [...]}.
+- Choose 10 to 20 existing skill ids. Always include every documented skill the job names or
+  clearly asks for (also close equivalents, e.g. React for "React JS", TypeScript/JavaScript for
+  web front ends, Jest for unit testing, Redux for state management), and the languages and
+  frameworks used in selected_evidence. Leave out niche libraries and tools unrelated to this
+  job. Never list the same skill twice under different names.
+- skill_groups: 2 to 5 groups, the most relevant group first and the most relevant skill first
+  in each. Use the candidate's own labels where they fit; otherwise a standard label from
+  "labels". Every label must be one of "labels".
+- achievement_ids: the achievements most relevant to this job first, e.g. competitive
+  programming for roles that ask for data structures and algorithms. Every achievement is
+  shown; this only sets the order.
 - A skill that appears only in the JD is not the candidate's skill. Use only supplied ids."""
 
 REWRITE_SYSTEM = SCOPE_POLICY + """
@@ -214,7 +227,8 @@ Rules - the rewrite must say the SAME thing as the original:
 - Start with a strong past-tense action verb, then put the job-relevant technology, scope or
   result early.
 - Keep every number, percentage, name and technology exactly as written. Do not add any tool,
-  number, team size, result or claim that the original bullet does not state.
+  number, team size, result or claim that the original bullet does not state. Keep technical
+  notation as written (e.g. "role × status × origin", "A → B", "React Native + TypeScript").
 - Do not upgrade ownership ("helped" must not become "led"; "built" must not become
   "architected"). Keep negations and qualifiers.
 - One line where possible: at most about 200 characters. No first person, no trailing period.
@@ -236,6 +250,14 @@ Return JSON {"entries": [{"section": "projects|experience", "name", "organizatio
 - dates, title, organization: only if stated, else "". tech: technologies the document lists
   for this work.
 - Return {"entries": []} if the document has no candidate work."""
+
+EXTRACT_RESUME_ADDENDUM = """
+
+This document is the candidate's OWN RESUME (the parts a layout parser couldn't place). Also
+return "education": [{"institution", "location", "degree", "dates"}] and "achievements":
+[{"title", "description", "date"}] (awards, rankings, competitions, scholarships, test scores,
+certifications). Copy every value exactly as written; "" when not stated; [] when the text has
+no such section."""
 
 
 # --- Canned replies (no LLM call) --------------------------------------------------------------

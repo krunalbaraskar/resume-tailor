@@ -270,13 +270,40 @@ async def test_a_json_schema_is_sent_natively_at_temperature_zero():
     assert cfg.response_mime_type == "application/json"
 
 
-async def test_a_model_that_rejects_the_thinking_level_is_retried_without_it():
+async def test_a_model_that_rejects_minimal_thinking_steps_down_to_low_not_its_slow_default():
     unsupported = errors.ClientError(400, {"error": {"code": 400, "message": "Thinking level MINIMAL is not supported for this model."}})
     models = FakeModels([reply("ok")], error=unsupported, fail_times=1)
     llm = make_llm(models)
     assert await llm.complete(system="S", messages=MSGS, max_tokens=9) == "ok"
-    assert models.calls[0]["config"].thinking_config is not None
-    assert models.calls[1]["config"].thinking_config is None  # learned, and remembered for later calls
+    assert models.calls[0]["config"].thinking_config.thinking_level == types.ThinkingLevel.MINIMAL
+    assert models.calls[1]["config"].thinking_config.thinking_level == types.ThinkingLevel.LOW
+    await llm.complete(system="S", messages=MSGS, max_tokens=9)
+    assert models.calls[2]["config"].thinking_config.thinking_level == types.ThinkingLevel.LOW  # remembered
+
+
+async def test_a_model_that_rejects_every_level_is_retried_with_its_default():
+    unsupported = errors.ClientError(400, {"error": {"code": 400, "message": "Thinking level is not supported."}})
+    models = FakeModels([reply("ok")], error=unsupported, fail_times=2)
+    assert await make_llm(models).complete(system="S", messages=MSGS, max_tokens=9) == "ok"
+    assert models.calls[2]["config"].thinking_config is None
+
+
+async def test_a_call_that_hangs_moves_on_to_the_next_model():
+    import asyncio
+
+    class Hanging(FakeModels):
+        async def generate_content(self, **kwargs):
+            self.calls.append(kwargs)
+            if kwargs["model"] == "gemini-3.6-flash":
+                await asyncio.sleep(5)
+            return reply("from fallback")
+
+    models = Hanging()
+    llm = make_llm(models, fallback_models=("gemini-backup",), call_timeout=0.05)
+    assert await llm.complete(system="S", messages=MSGS, max_tokens=9) == "from fallback"
+    await llm.complete(system="S", messages=MSGS, max_tokens=9)
+    # The stuck model is skipped by the circuit breaker on the next call, not waited on again.
+    assert [call["model"] for call in models.calls] == ["gemini-3.6-flash", "gemini-backup", "gemini-backup"]
 
 
 async def test_a_retired_model_is_skipped_for_the_next_fallback():

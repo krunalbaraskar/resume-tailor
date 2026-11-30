@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from resumepilot_api.agent import prompts
 from resumepilot_api.domain.resume import Resume, SkillGroup
 from resumepilot_api.ports.llm import LLMPort
+from resumepilot_api.services.bullet_diversity import restates
 from resumepilot_api.services.grounding import (
     contains_phrase,
     contains_skill,
@@ -28,7 +29,22 @@ log = logging.getLogger(__name__)
 MAX_PLAN_TOKENS = 1400  # stays within the local adapter's 1500-token output reserve
 SMALL_MODEL_BUDGET = 40_000  # characters; below this, rank one entry per call
 MAX_ENTRIES_PER_RANK_CALL = 14
-BULLETS_PER_ENTRY = 2
+MAX_RANKED_BULLETS = 6  # per entry, in the model's relevance order
+# Bullets offered per page. Deliberately a little more than a typical page holds: the PDF is
+# measured afterwards and the least relevant bullets are trimmed until it fits, so a sparse
+# candidate gets a full page instead of two bullets per entry.
+BULLETS_PER_PAGE = 16
+MAX_SKILLS = 24
+# Name, contacts, education and achievements are always on the resume; the model only orders
+# achievements. Page fitting may still drop the last ones, never below one.
+MAX_ACHIEVEMENTS = 6
+# Labels a skills line may use besides the candidate's own group labels. Labels are layout,
+# not claims: only the skills under them come from the candidate's files.
+SKILL_CATEGORIES = ("Languages", "Frontend", "Backend & APIs", "Mobile", "Databases", "Cloud & DevOps",
+                    "Testing & Tools", "Data & ML", "Enterprise Integration", "CS Fundamentals", "Other")
+_EXPLICIT_PROJECT_COUNT = re.compile(
+    r"\b(?:no|zero|without|skip|exclude|remove|drop|only|single|\d+|one|two|three|four|five)\s+(?:\w+\s+)?projects?\b",
+    re.IGNORECASE)
 
 
 class RolePlanError(Exception):
@@ -51,6 +67,8 @@ class RolePlan(PlanModel):
     experience: list[EntryChoice] = Field(default_factory=list, max_length=12)
     projects: list[EntryChoice] = Field(default_factory=list, max_length=12)
     skill_ids: list[str] = Field(default_factory=list, max_length=40)
+    # skill id -> display group label chosen for this job (falls back to the source label).
+    skill_labels: dict[str, str] = Field(default_factory=dict)
     achievement_ids: list[str] = Field(default_factory=list, max_length=12)
     target_pages: int = Field(default=1, ge=1, le=3)
 
@@ -78,8 +96,15 @@ class EvidenceRanking(PlanModel):
     ranked: list[RankedEntry] = Field(min_length=1)
 
 
+class SkillGroupChoice(PlanModel):
+    label: str = Field(min_length=1, max_length=60)
+    skill_ids: list[str] = Field(min_length=1, max_length=30)
+
+
 class SkillSelection(PlanModel):
+    # Cloud models return grouped skills; small local models and older doubles a flat list.
     skill_ids: list[str] = Field(default_factory=list, max_length=40)
+    skill_groups: list[SkillGroupChoice] = Field(default_factory=list, max_length=8)
     achievement_ids: list[str] = Field(default_factory=list, max_length=12)
 
 
@@ -147,6 +172,9 @@ def compose_resume(plan: RolePlan, inventory: TailoringInventory) -> Resume:
     seen_skills = set()
     for key in plan.skill_ids:
         _, label, value = skill_map[key]
+        label = plan.skill_labels.get(key) or label
+        if normalized(label) == "additional technologies":
+            label = "Technologies"
         if normalized(value) in seen_skills:
             continue
         seen_skills.add(normalized(value))
@@ -212,20 +240,77 @@ def _skills_for_evidence(catalog, selected_evidence, jd):
     return [group for _, group in groups] or catalog["skills"]
 
 
+_TECHNICAL_HEADINGS = {
+    "role summary", "responsibilities", "key responsibilities", "what youll do", "what you will do",
+    "required qualifications", "basic qualifications", "minimum qualifications", "qualifications",
+    "preferred qualifications", "requirements", "technical requirements", "required technical background",
+    "what youll bring", "what you will bring", "what were looking for", "what we are looking for",
+    "skills and experience", "your responsibilities", "about the role", "the role", "role overview",
+    "must have", "must haves", "nice to have", "good to have", "bonus points",
+    "required skills", "preferred skills", "desired skills", "key skills", "skills", "who you are",
+    "responsibilities and requirements", "duties", "key duties", "your role", "what youll work on",
+}
+_OTHER_HEADINGS = {
+    "about us", "about our organization", "why join us", "benefits", "what we offer", "how you will grow",
+    "how youll grow", "equal opportunity", "application process",
+}
+# Company marketing, logistics and onboarding schedules: never candidate requirements.
+_OTHER_HEADING = re.compile(
+    r"^(?:about\b|benefits|perks|what we offer|compensation|salary|stipend|location|how to apply|"
+    r"application|equal opportunity|monthly plan|month \d+|week \d+|internship (?:period|plan|timeline|"
+    r"structure|duration)|timeline|schedule|onboarding|our (?:culture|values|team|mission|story)|"
+    r"why (?:join|work)|who we are|life at|company overview|working hours|duration)\b")
+_LIST_MARKER = re.compile(r"^\s*(?:[●•▪◦‣∙·■□►➢✓✔*–—-]|\d{1,2}[.)])\s+")
+
+
+def _heading_kind(line: str) -> str | None:
+    """'technical' / 'other' for a section heading line, None for content."""
+    text = normalized(_LIST_MARKER.sub("", line)).strip("#: ").replace("’", "").replace("'", "")
+    if text in _TECHNICAL_HEADINGS:
+        return "technical"
+    if text in {"job description", "description", "overview", "job details"}:
+        return "neutral"  # usually introduces marketing copy; doesn't change the section state
+    if text in _OTHER_HEADINGS:
+        return "other"
+    # "About Gracenote:", "Monthly Plan:", "Month 1: Onboarding & Foundation". Short lines only,
+    # so a requirement sentence that happens to start with "Location" is still content.
+    if _OTHER_HEADING.match(text) and (line.rstrip().endswith(":") or len(text.split()) <= 6):
+        return "other"
+    return None
+
+
+def _jd_lines(jd: str) -> list[str]:
+    """Join visual line wraps (a PDF-pasted JD breaks sentences mid-clause) into logical lines.
+
+    A line continues the previous one when the previous didn't end a sentence or heading and the
+    line isn't a new list item or heading, and either starts in lowercase or follows a long
+    (wrapped-width) line. Short unpunctuated list lines ("Python" / "SQL") stay separate.
+    """
+    result: list[str] = []
+    for raw in jd.splitlines():
+        line = raw.strip()
+        if not line:
+            result.append("")
+            continue
+        previous = result[-1] if result else ""
+        if (previous and not previous.endswith((".", "!", "?", ":", ";")) and not _heading_kind(previous)
+                and not _heading_kind(line) and not _LIST_MARKER.match(line)
+                and (line[:1].islower() or line[:1] in "(&," or len(previous) >= 60)):
+            result[-1] = previous + " " + line
+        else:
+            result.append(line)
+    return result
+
+
 def _job_statements(jd):
-    technical = {"role summary", "responsibilities", "key responsibilities", "what youll do", "what you will do",
-                 "required qualifications", "basic qualifications", "minimum qualifications", "qualifications",
-                 "requirements", "technical requirements", "required technical background", "what youll bring",
-                 "what you will bring", "what were looking for", "skills and experience", "your responsibilities"}
-    other = {"about us", "about our organization", "why join us", "benefits", "what we offer", "how you will grow",
-             "how youll grow", "equal opportunity", "application process"}
     statements, focused = {}, {}
     active = False
-    for line in jd.splitlines():
-        heading = normalized(line).strip("#: ").replace("’", "").replace("'", "")
-        if heading in technical | other:
-            active = heading in technical
+    for line in _jd_lines(jd):
+        kind = _heading_kind(line)
+        if kind:
+            active = active if kind == "neutral" else kind == "technical"
             continue
+        line = _LIST_MARKER.sub("", line)
         for paragraph in re.split(r"(?<=[.!?])\s+", line):
             paragraph = paragraph.strip()
             while paragraph:
@@ -267,15 +352,32 @@ def _repair_ranking(ranked: list["RankedEntry"], batch: list[dict], *, fill_skip
     fact to another owner) and duplicates are ignored. Skipped entries are left out when
     `fill_skipped` is False (the caller ranks them in a follow-up call) and otherwise score 0.
     Only a ranking that covers under half the entries is rejected outright.
+
+    An entry too long for one card is split into several cards with the SAME entry id. Their
+    bullet ids are pooled per entry and several rankings of one entry are merged (stronger
+    card first); keying cards by id used to keep only the last card's bullets, so most of a
+    long job's facts could never be selected.
     """
-    supplied = {entry["id"]: [fact["id"] for fact in entry["bullets"]] for entry in batch}
+    supplied: dict[str, list[str]] = {}
+    for entry in batch:
+        supplied.setdefault(entry["id"], []).extend(fact["id"] for fact in entry["bullets"])
     kept: dict[str, RankedEntry] = {}
     for item in ranked:
-        if item.entry_id not in supplied or item.entry_id in kept:
+        if item.entry_id not in supplied:
             continue
         ids = [key for key in dict.fromkeys(item.bullet_ids) if key in supplied[item.entry_id]]
-        if ids:
-            kept[item.entry_id] = item.model_copy(update={"bullet_ids": ids[:3], "requirement_indices": []})
+        if not ids:
+            continue
+        prior = kept.get(item.entry_id)
+        if prior is None:
+            kept[item.entry_id] = item.model_copy(update={"bullet_ids": ids[:MAX_RANKED_BULLETS],
+                                                          "requirement_indices": []})
+            continue
+        # Another card of the same entry: the stronger card's picks lead.
+        lead, follow = (prior.bullet_ids, ids) if prior.score >= item.score else (ids, prior.bullet_ids)
+        kept[item.entry_id] = prior.model_copy(update={
+            "bullet_ids": list(dict.fromkeys([*lead, *follow]))[:MAX_RANKED_BULLETS],
+            "score": max(prior.score, item.score)})
     if len(kept) * 2 < len(supplied):
         raise RolePlanError(f"Rank every supplied entry; only {len(kept)} of {len(supplied)} were ranked validly.")
     for entry_id, facts in supplied.items():
@@ -296,12 +398,16 @@ async def _rank_evidence(llm, catalog, requirements, job_focus, budget):
     room = (budget or 40_000) - overhead
     if room < 1500:
         raise RolePlanError("This job description leaves too little context for candidate evidence.")
+    # A small local model reads 6 facts per card reliably; a cloud model must see a whole job
+    # at once to compare its bullets (a job documented in several notes can have 25+).
+    small = bool(budget and budget < SMALL_MODEL_BUDGET)
+    facts_per_card = 6 if small else 60
     units = []
     for entry in catalog["entries"]:
         card = {**entry, "bullets": []}
         for fact in entry["bullets"]:
             trial = {**card, "bullets": [*card["bullets"], fact]}
-            if (len(_json(trial)) > room or len(card["bullets"]) >= 6) and card["bullets"]:
+            if (len(_json(trial)) > room or len(card["bullets"]) >= facts_per_card) and card["bullets"]:
                 units.append(card)
                 card = {**entry, "bullets": []}
             card["bullets"].append(fact)
@@ -329,10 +435,11 @@ async def _rank_evidence(llm, catalog, requirements, job_focus, budget):
         batch, follow_up = queue.pop(0)
         payload = {"job_focus": job_focus, "requirements": requirements, "entries": batch}
         schema = EvidenceRanking.model_json_schema()
-        schema["properties"]["ranked"].update({"minItems": len(batch), "maxItems": len(batch)})
+        entry_ids = list(dict.fromkeys(entry["id"] for entry in batch))
+        schema["properties"]["ranked"].update({"minItems": len(entry_ids), "maxItems": len(batch)})
         properties = schema["$defs"]["RankedEntry"]["properties"]
         schema["$defs"]["RankedEntry"]["properties"] = {key: properties[key] for key in ("entry_id", "bullet_ids", "score")}
-        properties["entry_id"]["enum"] = [entry["id"] for entry in batch]
+        properties["entry_id"]["enum"] = entry_ids
         properties["bullet_ids"]["items"]["enum"] = [fact["id"] for entry in batch for fact in entry["bullets"]]
         ranked = None
         for attempt in range(2):
@@ -363,9 +470,90 @@ async def _rank_evidence(llm, catalog, requirements, job_focus, budget):
                 facts[key] = max(facts.get(key, -1), score - index * 0.1)
     choices = {}
     for entry_id, facts in scores.items():
-        choices[entry_id] = RankedEntry(entry_id=entry_id, bullet_ids=sorted(facts, key=lambda key: -facts[key])[:3],
+        choices[entry_id] = RankedEntry(entry_id=entry_id,
+                                        bullet_ids=sorted(facts, key=lambda key: -facts[key])[:MAX_RANKED_BULLETS],
                                         requirement_indices=requirement_map[entry_id], reason=reasons[entry_id], score=entry_scores[entry_id])
     return choices, calls
+
+
+def _jd_terms(inventory: TailoringInventory, jd: str) -> list[str]:
+    """The candidate's documented technologies that the JD names (string match on both sides)."""
+    names = [item for group in inventory.skills for item in group.items]
+    names += [tech for entry in inventory.entries for tech in getattr(entry.data, "tech", []) or []]
+    terms = {re.sub(r"\s+v?\d+(?:\.\d+)*[a-z]?$", "", name.split(" (")[0].strip()) for name in names}
+    return sorted(term for term in terms if 1 < len(term) <= 40 and contains_skill(term, jd))
+
+
+def _allocate_bullets(entries, ranked, budget: int, jd_terms: list[str] | tuple = ()) -> dict[str, list[str]]:
+    """Spend one page's bullet budget across the chosen entries, best evidence first.
+
+    Each job gets its most relevant bullet and each project two; the rest goes round-robin in
+    score order, so the strongest entry fills up first and a candidate with one job gets 5-6
+    bullets for it, not 2. Caps depend on how many entries share the page, and weak entries
+    stay short. A bullet that restates one already chosen for the same entry (notes often
+    hold several phrasings of one contribution) is skipped. Jobs draw only on bullets the
+    model ranked relevant; projects may top up from their own facts, since all of a chosen
+    project's bullets describe the relevant work. The PDF is measured afterwards and trimmed
+    from the least relevant end if this overshoots the page.
+    """
+    jobs = sum(entry.section == "experience" for entry in entries)
+    projects = len(entries) - jobs
+    texts = {fact.id: fact.text for entry in entries for fact in entry.bullets}
+    queues, caps, floors = {}, {}, {}
+    for entry in entries:
+        rank = ranked[entry.id]
+        queue = [key for key in rank.bullet_ids if key in texts]
+        if entry.section == "projects":
+            queue += [fact.id for fact in entry.bullets if fact.id not in queue]
+            cap, floor = (4 if projects <= 2 else 3), 2
+        else:
+            cap, floor = (6 if jobs == 1 else 5 if jobs == 2 else 4), 1
+        if rank.score < 30:
+            cap = floor
+        elif rank.score < 50:
+            cap = min(cap, floor + 1)
+        queues[entry.id], caps[entry.id], floors[entry.id] = queue, cap, floor
+    chosen: dict[str, list[str]] = {entry.id: [] for entry in entries}
+
+    def take(entry_id: str) -> bool:
+        while queues[entry_id]:
+            key = queues[entry_id].pop(0)
+            if not any(restates(texts[key], texts[other]) for other in chosen[entry_id]):
+                chosen[entry_id].append(key)
+                return True
+        return False
+
+    for entry in entries:
+        for _ in range(floors[entry.id]):
+            take(entry.id)
+    total = sum(len(ids) for ids in chosen.values())
+    order = sorted(entries, key=lambda entry: -ranked[entry.id].score)
+
+    def fill() -> None:
+        nonlocal total
+        grew = True
+        while grew and total < budget:
+            grew = False
+            for entry in order:
+                if total >= budget:
+                    break
+                if len(chosen[entry.id]) < caps[entry.id] and take(entry.id):
+                    total += 1
+                    grew = True
+
+    fill()
+    if total < budget - 4 and jd_terms:
+        # A stingy ranking (seen live: 3 bullets for the one relevant job, a third of the page
+        # empty) leaves room. A relevant job may then add its other bullets that use a
+        # technology the JD itself names (grounded relevance, not padding), in source order:
+        # the uploaded resume's own bullets first, then the notes.
+        for entry in order:
+            if entry.section == "experience" and ranked[entry.id].score >= 60:
+                queues[entry.id] += [fact.id for fact in entry.bullets
+                                     if fact.id not in chosen[entry.id] and fact.id not in queues[entry.id]
+                                     and any(contains_skill(term, fact.text) for term in jd_terms)]
+        fill()
+    return chosen
 
 
 async def select_for_role(
@@ -416,7 +604,14 @@ async def select_for_role(
     calls += rank_calls
     projects = [entry for entry in inventory.entries if entry.section == "projects"]
     projects.sort(key=lambda entry: -ranked[entry.id].score)
-    projects = projects[:priorities.project_count]
+    project_count = priorities.project_count
+    if not _EXPLICIT_PROJECT_COUNT.search(request):
+        # The user didn't name a number: a model's "0 projects" or "1 project" just leaves the
+        # page empty. Show at least two documented projects that are at least transferable
+        # (score >= 40); never pad the page with unrelated ones.
+        useful = sum(ranked[entry.id].score >= 40 for entry in projects)
+        project_count = max(project_count, min(2, useful))
+    projects = projects[:project_count]
     experience = [entry for entry in inventory.entries if entry.section == "experience"]
     # All actual employment remains, with the most relevant source bullets; do not turn
     # one employer's client work into fabricated standalone jobs or personal projects.
@@ -426,16 +621,12 @@ async def select_for_role(
         return (bool(re.search(r"\b(?:present|current|ongoing)\b", dates)), max(years, default=0))
     experience.sort(key=employment_order, reverse=True)
 
+    allocation = _allocate_bullets([*experience, *projects], ranked, BULLETS_PER_PAGE * (target_pages or 1),
+                                   _jd_terms(inventory, jd))
+
     def choice(entry):
         rank = ranked[entry.id]
-        ids = list(rank.bullet_ids[:BULLETS_PER_ENTRY])
-        if entry.section == "projects":
-            # A chosen project's other bullets describe the same relevant work, so when the
-            # model names only one, top up from the project's own facts (the measured page
-            # fit trims later if space runs out). Work entries keep the model's judgement:
-            # a job's generic bullets must not displace its one relevant result.
-            ids += [fact.id for fact in entry.bullets if fact.id not in ids][: BULLETS_PER_ENTRY - len(ids)]
-        return EntryChoice(entry_id=entry.id, bullet_ids=ids,
+        return EntryChoice(entry_id=entry.id, bullet_ids=allocation[entry.id],
                            requirement_indices=rank.requirement_indices, reason=rank.reason)
 
     plan = RolePlan(requirements=priorities.requirements, experience=[choice(entry) for entry in experience],
@@ -449,38 +640,96 @@ async def select_for_role(
                                                         if fact.id in next(item.bullet_ids for item in [*plan.experience, *plan.projects]
                                                                            if item.entry_id == entry.id)]}
                                            for entry in [*experience, *projects]]}
-    skill_payload["skills"] = _skills_for_evidence(catalog, skill_payload["selected_evidence"], jd)
+    small = bool(budget and budget < SMALL_MODEL_BUDGET)
+    allowed_ids = None
+    if small:
+        # A small model gets a short, pre-filtered list (a 3B model given 60 skills copies them all).
+        skill_payload["skills"] = _skills_for_evidence(catalog, skill_payload["selected_evidence"], jd)
+    allowed_ids = [item["id"] for group in skill_payload["skills"] for item in group["items"]]
+    labels = list(dict.fromkeys([*(group.label for group in inventory.skills
+                                   if normalized(group.label) != "additional technologies"), *SKILL_CATEGORIES]))[:24]
     skill_schema = SkillSelection.model_json_schema()
-    for field, allowed in (
-        ("skill_ids", [item["id"] for group in skill_payload["skills"] for item in group["items"]]),
-        ("achievement_ids", [item["id"] for item in catalog["achievements"]]),
-    ):
-        if allowed:
-            skill_schema["properties"][field]["items"]["enum"] = allowed
+    achievement_ids = [item["id"] for item in catalog["achievements"]]
+    if achievement_ids:
+        skill_schema["properties"]["achievement_ids"]["items"]["enum"] = achievement_ids
+    else:
+        skill_schema["properties"]["achievement_ids"]["maxItems"] = 0
+    if small:
+        skill_schema["properties"].pop("skill_groups")
+        skill_schema.pop("$defs", None)
+        if allowed_ids:
+            skill_schema["properties"]["skill_ids"]["items"]["enum"] = allowed_ids
         else:
-            skill_schema["properties"][field]["maxItems"] = 0
+            skill_schema["properties"]["skill_ids"]["maxItems"] = 0
+    else:
+        # The whole documented catalogue: relevance is judged by the model, not by whether a
+        # skill's name happens to appear in the JD or the chosen bullets (that dropped
+        # TypeScript/Jest/React Native for a React job).
+        skill_payload["labels"] = labels
+        skill_schema["properties"].pop("skill_ids")
+        group_schema = skill_schema["$defs"]["SkillGroupChoice"]["properties"]
+        group_schema["label"]["enum"] = labels
+        if allowed_ids:
+            group_schema["skill_ids"]["items"]["enum"] = allowed_ids
+        else:
+            skill_schema["properties"]["skill_groups"]["maxItems"] = 0
     for attempt in range(2):
         try:
-            data = await _complete(llm, prompts.ROLE_SKILLS_SYSTEM, skill_payload, max_tokens=600, schema=skill_schema)
+            data = await _complete(llm, prompts.ROLE_SKILLS_SYSTEM, skill_payload, max_tokens=900, schema=skill_schema)
             calls += 1
             skills = SkillSelection.model_validate(data)
-            plan.skill_ids, plan.achievement_ids = skills.skill_ids, skills.achievement_ids
-            # Selected project stacks are explicit candidate evidence. Include their
-            # known skills even if a tiny model accidentally omits the main language.
-            known_skills = {normalized(item): f"S{i}.I{j}" for i, group in enumerate(inventory.skills, 1)
-                            for j, item in enumerate(group.items, 1)}
-            selected_work = "\n".join(fact.text for entry in experience for fact in entry.bullets
-                                       if fact.id in next(choice.bullet_ids for choice in plan.experience if choice.entry_id == entry.id))
-            for group in skill_payload["skills"]:
-                for item in group["items"]:
-                    name = re.sub(r"\s+\d+(?:\.\d+)*$", "", item["text"].split(" (")[0].strip())
-                    if contains_skill(name, selected_work) and item["id"] not in plan.skill_ids and len(plan.skill_ids) < 20:
-                        plan.skill_ids.append(item["id"])
-            for entry in projects:
-                for technology in entry.data.tech:
-                    key = known_skills.get(normalized(technology))
-                    if key and key not in plan.skill_ids and len(plan.skill_ids) < 40:
-                        plan.skill_ids.append(key)
+            plan.achievement_ids = skills.achievement_ids
+            if skills.skill_groups:
+                ids: list[str] = []
+                plan.skill_labels = {}
+                for group in skills.skill_groups:
+                    for key in group.skill_ids:
+                        if key not in ids:
+                            ids.append(key)
+                            if group.label in labels:
+                                plan.skill_labels[key] = group.label
+                plan.skill_ids = ids[:MAX_SKILLS]
+            else:
+                plan.skill_ids = list(skills.skill_ids)
+            if not small:
+                # Grounded safety net (a fallback model dropped React Native while two chosen
+                # bullets were React Native work): a skill from the candidate's own labelled
+                # skills list that the selected bullets literally use is always listed, under
+                # its own label. Notes-only "Additional technologies" are left to the model.
+                chosen_text = "\n".join(fact.text for entry in [*experience, *projects] for fact in entry.bullets
+                                        if fact.id in allocation[entry.id])
+                # A chosen project's own stated stack counts too ("CP2077 | Python, discord.py"):
+                # a live build listed C++ but not Python next to two Python projects.
+                chosen_text += "\n" + "\n".join(", ".join(entry.data.tech) for entry in projects)
+                skill_text = {f"S{i}.I{j}": item for i, group in enumerate(inventory.skills, 1)
+                              for j, item in enumerate(group.items, 1)}
+                listed = {normalized(skill_text[key]) for key in plan.skill_ids if key in skill_text}
+                for i, group in enumerate(inventory.skills, 1):
+                    if normalized(group.label) in {"additional technologies", "coursework"}:
+                        continue
+                    for j, item in enumerate(group.items, 1):
+                        name = re.sub(r"\s+\d+(?:\.\d+)*$", "", item.split(" (")[0].strip())
+                        if (len(plan.skill_ids) < MAX_SKILLS and normalized(item) not in listed
+                                and contains_skill(name, chosen_text)):
+                            plan.skill_ids.append(f"S{i}.I{j}")
+                            listed.add(normalized(item))
+            if small:
+                # Selected stacks are explicit candidate evidence. Include their known skills
+                # even if a tiny model accidentally omits the main language.
+                known_skills = {normalized(item): f"S{i}.I{j}" for i, group in enumerate(inventory.skills, 1)
+                                for j, item in enumerate(group.items, 1)}
+                selected_work = "\n".join(fact.text for entry in experience for fact in entry.bullets
+                                           if fact.id in allocation[entry.id])
+                for group in skill_payload["skills"]:
+                    for item in group["items"]:
+                        name = re.sub(r"\s+\d+(?:\.\d+)*$", "", item["text"].split(" (")[0].strip())
+                        if contains_skill(name, selected_work) and item["id"] not in plan.skill_ids and len(plan.skill_ids) < 20:
+                            plan.skill_ids.append(item["id"])
+                for entry in projects:
+                    for technology in entry.data.tech:
+                        key = known_skills.get(normalized(technology))
+                        if key and key not in plan.skill_ids and len(plan.skill_ids) < 40:
+                            plan.skill_ids.append(key)
             validate_plan(plan, inventory, jd)
             if inventory.skills and not plan.skill_ids:
                 raise RolePlanError("Select at least one documented skill relevant to the job.")
@@ -489,6 +738,9 @@ async def select_for_role(
             if attempt:
                 raise RolePlanError("The model couldn't select verified skills. No resume was saved.") from exc
             skill_payload["correction"] = str(exc)[:250]
+    chosen = list(dict.fromkeys(plan.achievement_ids))
+    plan.achievement_ids = [*chosen, *(key for key in (f"A{i}" for i in range(1, len(inventory.achievements) + 1))
+                                       if key not in chosen)][:MAX_ACHIEVEMENTS]
     result = compose_resume(plan, inventory)
     if not any(entry.bullets for entry in [*result.experience, *result.projects]):
         raise RolePlanError("No supported narrative content was selected.")

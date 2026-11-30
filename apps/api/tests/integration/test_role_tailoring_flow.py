@@ -233,7 +233,8 @@ def test_fresh_build_selects_role_specific_projects_and_work_facts_instead_of_re
     assert_core_metadata(result, original)
     assert "Kubernetes" not in json.dumps(result)
     assert pdf.startswith(b"%PDF") and "Ada Example" in tex
-    assert not result["achievements"]  # source achievements are optional editorial choices
+    # Name, contacts, education and achievements are always kept; the model only orders achievements.
+    assert result["achievements"] == [item.model_dump() for item in original.achievements]
     assert len([call for call in model.calls if call[0] == prompts.ROLE_RANK_SYSTEM]) == 5
     engine = create_engine(settings.database_url)
     with Session(engine) as db:

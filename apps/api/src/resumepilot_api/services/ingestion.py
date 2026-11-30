@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import logging
+import shutil
 import uuid
 from pathlib import Path, PurePath
 
@@ -147,6 +148,36 @@ async def store_upload(
     if old_base is not None:
         await _remove_bytes_if_unused(db, old_base)
     return record
+
+
+def user_storage_dir(user_id: uuid.UUID) -> Path:
+    """The folder holding every upload of one user (a UUID, so never outside storage_dir)."""
+    return Path(settings.storage_dir) / str(uuid.UUID(str(user_id)))
+
+
+async def remove_user_storage(user_id: uuid.UUID) -> None:
+    """Delete every stored upload of a user: called after their account rows are deleted."""
+    root = Path(settings.storage_dir).resolve()
+    folder = user_storage_dir(user_id).resolve()
+    if folder.parent != root:  # defence in depth; a UUID name can't escape the root
+        raise ValueError("Refusing to delete outside the storage directory")
+
+    def _remove() -> None:
+        if folder.is_dir():
+            shutil.rmtree(folder)
+
+    await asyncio.to_thread(_remove)
+
+
+async def session_files(db: AsyncSession, session_id: uuid.UUID) -> list[UploadedFile]:
+    result = await db.execute(select(UploadedFile).where(UploadedFile.session_id == session_id))
+    return list(result.scalars())
+
+
+async def remove_files_bytes(db: AsyncSession, records: list[UploadedFile]) -> None:
+    """After their rows are deleted: remove each file's bytes unless another file still uses them."""
+    for record in records:
+        await _remove_bytes_if_unused(db, record)
 
 
 async def _remove_bytes_if_unused(db: AsyncSession, record: UploadedFile) -> None:

@@ -8,6 +8,7 @@ open for the whole stream), because the model can take many seconds to answer.
 
 import json
 import logging
+import re
 import uuid
 from collections.abc import AsyncIterator
 
@@ -27,7 +28,7 @@ from resumepilot_api.domain.latex_render import (
     render_tex,
     split_preamble,
 )
-from resumepilot_api.domain.resume import SkillGroup
+from resumepilot_api.domain.resume import Resume, SkillGroup
 from resumepilot_api.domain.saved_resume import SavedResumeError, output_resume
 from resumepilot_api.ports.compiler import CompileError, CompilerPort
 from resumepilot_api.ports.embedder import EmbedderPort
@@ -69,6 +70,8 @@ from resumepilot_api.services.tailoring import (
     generate_resume,
 )
 from resumepilot_api.services.tailoring_inventory import (
+    LEFTOVER_SUFFIX,
+    base_resume_material,
     build_inventory,
     load_source_documents,
 )
@@ -127,22 +130,44 @@ async def recent_history(db, user_id: uuid.UUID, session_id: uuid.UUID) -> list[
     return [{"role": m.role, "content": m.content} for m in reversed(rows)]  # type: ignore[misc]
 
 
+def keep_essentials(resume: Resume, base: Resume | None) -> Resume:
+    """Name, contact details, education and achievements always come from the candidate's own
+    resume: a generated draft that dropped or altered them gets the source copies back."""
+    if base is None:
+        return resume
+    result = resume.model_copy(deep=True)
+    if base.header.name:
+        result.header = base.header.model_copy(deep=True)
+    if base.education and not result.education:
+        result.education = [item.model_copy(deep=True) for item in base.education]
+    if base.achievements and not result.achievements:
+        result.achievements = [item.model_copy(deep=True) for item in base.achievements]
+    return Resume.model_validate(result.model_dump())
+
+
 def ensure_listed(resume, inventory, skills: list[str]) -> None:
     """A documented skill the JD explicitly asks for is always in the Skills section, under
     the same label it has in the candidate's files (the model's skill pick can drop one)."""
-    listed = {item.casefold() for group in resume.skills for item in group.items}
+    def key(name: str) -> str:
+        # "Data Structures & Algorithms" == "Data Structures and Algorithms (CS1202)": one skill.
+        name = re.sub(r"\s*\([^)]*\)", "", name.casefold()).replace("&", " and ")
+        return " ".join(name.split())
+
+    listed = {key(item) for group in resume.skills for item in group.items}
     for skill in skills:
-        if skill.casefold() in listed:
+        if key(skill) in listed:
             continue
-        label = next((g.label for g in inventory.skills if skill.casefold() in {i.casefold() for i in g.items}),
-                     "Additional technologies")
+        label = next((g.label for g in inventory.skills if key(skill) in {key(i) for i in g.items}),
+                     "Technologies")
+        if label.casefold() == "additional technologies":
+            label = "Technologies"
         group = next((g for g in resume.skills if g.label == label), None)
         if group is None and len(resume.skills) < 10:
             group = SkillGroup(label=label, items=[])
             resume.skills.insert(0, group)
         if group is not None and len(group.items) < 40:
             group.items.insert(0, skill)
-            listed.add(skill.casefold())
+            listed.add(key(skill))
 
 
 def jd_skill_matches(inventory, jd: str, limit: int = 12) -> list[str]:
@@ -161,6 +186,30 @@ def jd_skill_matches(inventory, jd: str, limit: int = 12) -> list[str]:
         if 1 < len(clean) <= 40 and contains_skill(clean, jd):
             found.append((jd.casefold().find(clean.casefold()), clean))
     return list(dict.fromkeys(name for _, name in sorted(found)))[:limit]
+
+
+def used_sources(inventory, plan, source_files) -> list[dict]:
+    """The uploaded files the composed resume actually draws on, for the "sources used" list.
+
+    The role builder reads whole files (not retrieved chunks), so the honest provenance is
+    the files whose facts were selected, plus the uploaded resume for header and education.
+    """
+    names = {str(file.id): file.filename for file in source_files}
+    chosen = {choice.entry_id: set(choice.bullet_ids) for choice in [*plan.experience, *plan.projects]}
+    used: dict[str, list[str]] = {}
+    base = next((str(file.id) for file in source_files if file.kind == "base"), None)
+    if base:
+        used[base] = []
+    for entry in inventory.entries:
+        for fact in entry.bullets:
+            if fact.id in chosen.get(entry.id, ()):
+                file_id = fact.source.removesuffix(LEFTOVER_SUFFIX)
+                if file_id in names:
+                    sections = used.setdefault(file_id, [])
+                    if entry.name not in sections:
+                        sections.append(entry.name)
+    return [{"label": f"E{i}", "filename": names[file_id], "section": ", ".join(sections)[:200] or None,
+             "page": None} for i, (file_id, sections) in enumerate(used.items(), start=1) if file_id in names]
 
 
 TAILOR_EVIDENCE_CHUNKS = 40  # lots of source material, so nothing relevant is missed
@@ -185,12 +234,9 @@ async def tailor_events(
 ) -> AsyncIterator[ChatEvent]:
     """Tailor flow: retrieve -> model JSON -> fact check -> LaTeX -> PDF -> save version."""
     complete_jd = jd
+    evidence = []  # retrieved chunks: only the free-form fallback builder (generate_resume) uses them
     yield "status", {"stage": "retrieve"}
     async with SessionLocal() as db:
-        evidence = await retrieve(
-            db, embedder, jd[:1000], session_id=session_id, user_id=user_id,
-            top_k=TAILOR_EVIDENCE_CHUNKS,
-        )
         # Original documents retain entry boundaries, even for older flattened chunks.
         source_files = (await db.scalars(select(UploadedFile).where(
             UploadedFile.session_id == session_id, UploadedFile.user_id == user_id,
@@ -237,10 +283,13 @@ async def tailor_events(
             yield "error", {"message": "Your resume is uploaded, but I couldn't read its original file. Your saved versions are unchanged."}
             return
     uploaded_restore = bool(use_uploaded_source and intent and intent.edit == "restore")
-    if uploaded_restore and imported is None:
+    # Editing or restoring "the original" needs a COMPLETE import: a partial one would drop
+    # whatever the layout parser couldn't place. Building from it is fine (see below).
+    lossless = imported if imported and imported.complete else None
+    if uploaded_restore and lossless is None:
         yield "error", {"message": "Your resume is uploaded, but I couldn't safely reconstruct this PDF layout for editing. Your original file and saved versions are unchanged. Try Build resume or upload the LaTeX source."}
         return
-    uploaded_edit = bool(imported and intent and intent.edit in ("fit", "remove", "restore"))
+    uploaded_edit = bool(lossless and intent and intent.edit in ("fit", "remove", "restore"))
     if uploaded_edit:
         previous = imported.resume.model_dump()
     if intent and intent.edit != "remove" and intent.remove_ids:
@@ -277,6 +326,9 @@ async def tailor_events(
     restoring = bool(previous_output and previous and intent and intent.edit == "restore")
     selection_edit = bool(previous and intent and intent.edit in ("fit", "remove", "restore"))
     target_pages = (intent.target_pages or (1 if intent.edit == "fit" else None)) if intent else None
+    # A fresh build always fits one page by design and intentionally offers a little more than
+    # fits; layout/trim notes are only worth showing when the user asked for the limit.
+    page_limit_requested = target_pages is not None
     source_text = ""
     inventory = None
     if not selection_edit:
@@ -284,7 +336,12 @@ async def tailor_events(
             source_text = await original_source_text(source_files)
             if not previous:
                 documents = await load_source_documents(source_files)
-                inventory = build_inventory(imported.resume if imported else None, documents)
+                # The uploaded resume is never silently dropped: what the layout parser can't
+                # place (or a whole unreadable upload) is read by the verified extractor.
+                base_resume, documents, base_notice = base_resume_material(imported, documents)
+                if base_notice:
+                    notices.append(base_notice)
+                inventory = build_inventory(base_resume, documents)
         except (OSError, ParseError):
             log.exception("Could not load original evidence for verification")
             yield "error", {"message": "I couldn't verify the original uploads. Please upload your files again."}
@@ -293,7 +350,21 @@ async def tailor_events(
             # Notes the fast parser couldn't place (free-form write-ups) are read by the model,
             # copy-only and verified, so every uploaded project can compete for a place.
             yield "status", {"stage": "read_sources"}
-            notices += await enrich_inventory(llm, inventory)
+            try:
+                notices += await enrich_inventory(llm, inventory)
+            except LLMQuotaError as exc:
+                log.warning("AI quota used up: %s", exc.user_message)
+                yield "error", {"message": prompts.quota_message(exc.user_message)}
+                return
+    role_path = bool(not selection_edit and inventory and inventory.entries)
+    if not selection_edit and not role_path:
+        # Free-form fallback (no structured entries, or a rewrite of an existing version):
+        # this is the only builder that reads retrieved chunks.
+        async with SessionLocal() as db:
+            evidence = await retrieve(
+                db, embedder, jd[:1000], session_id=session_id, user_id=user_id,
+                top_k=TAILOR_EVIDENCE_CHUNKS,
+            )
     # Old retrieval chunks may contain lossy PDF text. Prefer the imported original.
     base_text = (json.dumps(imported.resume.model_dump(), ensure_ascii=False) if imported
                  else "\n\n".join(base_chunks)[:MAX_BASE_RESUME_CHARS]) or None
@@ -312,16 +383,17 @@ async def tailor_events(
         evidence = fit_evidence(
             evidence, budget, TAILOR_PROMPT_OVERHEAD + len(jd) + len(base_text or "") + previous_chars
         )
-    if not evidence and not selection_edit and imported is None:
+    if not evidence and not selection_edit and not role_path and imported is None:
         async for event in canned_events(user_id, session_id, question, prompts.NO_EVIDENCE, "tailor"):
             yield event
         return
-    yield "sources", {
-        "sources": [
-            {"label": f"E{i}", "filename": e.filename, "section": e.section_name, "page": e.page_num}
-            for i, e in enumerate(evidence, start=1)
-        ]
-    }
+    if evidence:
+        yield "sources", {
+            "sources": [
+                {"label": f"E{i}", "filename": e.filename, "section": e.section_name, "page": e.page_num}
+                for i, e in enumerate(evidence, start=1)
+            ]
+        }
 
     yield "status", {"stage": "edit" if selection_edit else "generate"}
     if not selection_edit:
@@ -332,9 +404,10 @@ async def tailor_events(
     try:
         if selection_edit:
             resume = apply_selection_edit(previous, intent)
-        elif inventory and inventory.entries:
+        elif role_path:
             role_selection = await select_for_role(llm, inventory, complete_jd, question, target_pages=target_pages)
             target_pages = role_selection.plan.target_pages
+            yield "sources", {"sources": used_sources(inventory, role_selection.plan, source_files)}
             yield "status", {"stage": "rewrite"}
             rewrite = await rewrite_bullets(llm, role_selection.resume, role_selection.plan.requirements)
             resume = rewrite.resume
@@ -385,6 +458,16 @@ async def tailor_events(
     if selection_edit and previous_output and not previous_output.resume:
         warnings.append(f"Recovered the saved resume content from version {previous_output.version}.")
     final = checked.resume if checked else resume
+    if not selection_edit and not role_selection:
+        # The free-form builder writes the whole resume; it must not lose the essentials.
+        final = keep_essentials(final, imported.resume if imported else
+                                Resume.model_validate(previous) if previous else None)
+    if not final.header.name.strip() and not selection_edit:
+        warnings.append(
+            "Your name and contact details are missing: no resume was uploaded to this session. Upload your resume "
+            "(PDF or .tex) so your header and education are included." if base_file is None else
+            f"Your name and contact details couldn't be read from {base_file.filename}. Make sure your name is the "
+            "first line of the resume, followed by your contact line.")
     if previous and not selection_edit:
         try:
             assert_preserved_content(previous, final)
@@ -440,7 +523,8 @@ async def tailor_events(
             compact_pages = count_pages(compact_pdf)
             if compact_pages is not None and compact_pages <= pages:
                 tex, pdf, pages, compact_layout = compact_tex, compact_pdf, compact_pages, True
-                warnings.append("Used compact spacing and 10pt body text for the page limit.")
+                if page_limit_requested:
+                    warnings.append("Used compact spacing and 10pt body text for the page limit.")
         except CompileError:
             log.warning("Compact layout compilation failed; retaining the original layout")
     if target_pages and pages is None:
@@ -468,7 +552,7 @@ async def tailor_events(
                 yield "error", {"message": "I couldn't measure the revised PDF. Your previous version is unchanged."}
                 return
             removed.append(what)
-        if removed:
+        if removed and page_limit_requested:
             shown = ", ".join(removed[:3]) + (" and more" if len(removed) > 3 else "")
             warnings.append(
                 f"Trimmed to fit {target_pages} page{'s' if target_pages != 1 else ''}: "

@@ -155,6 +155,12 @@ export async function login(email: string, password: string): Promise<void> {
 
 export const me = () => request<{ id: string; email: string }>("/auth/me");
 
+/** Permanently deletes the account, every session and every uploaded file (password re-checked). */
+export async function deleteAccount(password: string): Promise<void> {
+  await request<void>("/auth/me", { method: "DELETE", ...json({ password }) });
+  clearToken();
+}
+
 // --- sessions ----------------------------------------------------------------------------------
 
 export const listSessions = () => request<Session[]>("/sessions");

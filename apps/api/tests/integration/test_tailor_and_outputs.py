@@ -55,9 +55,12 @@ def test_the_chat_message_stays_short_and_the_notes_go_in_the_output(client, mak
 
     events = tailor(client, user, sid)
     said = text_of(events)
-    assert "version 1" in said and "3 items need review" in said
+    # 3 removed skills + the missing-header note (no resume was uploaded to this session)
+    assert "version 1" in said and "4 items need review" in said
     assert "Haskell" not in said and "â€¢" not in said  # the long list is not in the chat
-    assert len(output_event(events)["warnings"]) == 3  # ...it is in the output instead
+    warnings = output_event(events)["warnings"]
+    assert len(warnings) == 4  # ...it is in the output instead
+    assert any("no resume was uploaded" in warning for warning in warnings)
 
 
 def test_a_page_limit_is_enforced_on_the_real_pdf_by_trimming(client, make_user, monkeypatch):

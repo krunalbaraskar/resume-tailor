@@ -12,6 +12,10 @@ class RegisterRequest(BaseModel):
     password: str = Field(min_length=8, max_length=128)
 
 
+class DeleteAccountRequest(BaseModel):
+    password: str = Field(min_length=1, max_length=128)  # re-confirmed: a stolen token alone can't delete
+
+
 class UserOut(BaseModel):
     id: uuid.UUID
     email: EmailStr

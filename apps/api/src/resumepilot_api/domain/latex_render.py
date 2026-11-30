@@ -5,6 +5,7 @@ Safety: every value coming from the model or the user's files goes through `esc(
 """
 
 import re
+import unicodedata
 
 from resumepilot_api.domain.resume import Resume
 
@@ -105,6 +106,38 @@ _SPECIALS = {
     "^": r"\textasciicircum{}",
 }
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+# Symbols that appear in real notes ("F0.5 ≈ 0.985", "role × status", "MFCS → WMS"). Raw, several
+# of them stop pdflatex with a fatal "Unicode character not set up" error (no PDF at all), and
+# × prints as "Ö" in the default OT1 template. Each is typeset with a standard command instead.
+_UNICODE = {
+    "×": r"$\times$", "→": r"$\rightarrow$", "←": r"$\leftarrow$", "↔": r"$\leftrightarrow$",
+    "⇒": r"$\Rightarrow$", "⇐": r"$\Leftarrow$", "≈": r"$\approx$", "≥": r"$\geq$", "≤": r"$\leq$",
+    "≠": r"$\neq$", "∼": r"$\sim$", "±": r"$\pm$", "÷": r"$\div$", "°": r"$^\circ$", "µ": r"$\mu$",
+    "μ": r"$\mu$", "•": r"$\bullet$", "·": r"$\cdot$", "…": r"\ldots{}", "₹": "Rs.", "✓": "", "✔": "",
+    "★": "", "☆": "", "\u200b": "", "\ufeff": "", "\u00a0": " ",
+}
+# Typographic punctuation pdflatex's UTF-8 input handles natively.
+_NATIVE = set("—–‘’‚“”„€£¥©®™‰†‡§¶")
+# Latin letters that need the T1 font encoding (absent from the default OT1 template); measured
+# by compiling every code point U+0080-U+017F. Ogonek letters decompose (ą -> a) below.
+_NEEDS_T1 = {"Ð": "D", "ð": "d", "Þ": "Th", "þ": "th", "Ħ": "H", "ħ": "h", "ĸ": "k", "Ŀ": "L", "ŀ": "l",
+             "ŉ": "'n", "Ŋ": "Ng", "ŋ": "ng", "Ŧ": "T", "ŧ": "t", "ſ": "s"}
+_T1_DECOMPOSE = set("ĄąĘęĮįŲų")
+
+
+def _latex_char(ch: str) -> str:
+    if ch in _SPECIALS:
+        return _SPECIALS[ch]
+    if ch in _UNICODE:
+        return _UNICODE[ch]
+    if ch in _NEEDS_T1:
+        return _NEEDS_T1[ch]
+    if (ord(ch) < 0x180 and ch not in _T1_DECOMPOSE) or ch in _NATIVE:  # ASCII, Latin-1, Extended-A
+        return ch
+    # Anything else (Greek, CJK, emoji, rare symbols) would abort the compile: keep an ASCII
+    # transliteration when one exists ("ﬁ" -> "fi", "ș" -> "s"), otherwise drop the character.
+    ascii_form = unicodedata.normalize("NFKD", ch).encode("ascii", "ignore").decode()
+    return "".join(_SPECIALS.get(c, c) for c in ascii_form)
 _URL_OK = re.compile(r"^https?://[^\s{}\\<>\"']+$", re.IGNORECASE)
 _EMAIL_OK = re.compile(r"^[\w.+-]+@[\w-]+(\.[\w-]+)+$")
 _BULLET_NUMBER_GAP = re.compile(r"\b(serving|processing|by)(?=\d)")
@@ -115,7 +148,7 @@ _BULLET_QUANTITY_GAP = re.compile(r"(?<=\d)(?=(?:users|documents|requests|record
 def esc(text: str) -> str:
     """Make arbitrary text safe to place inside LaTeX."""
     text = _CONTROL.sub("", " ".join(text.split()))  # also collapses newlines/tabs
-    return "".join(_SPECIALS.get(ch, ch) for ch in text)
+    return "".join(_latex_char(ch) for ch in text)
 
 
 def safe_url(url: str) -> str | None:
@@ -150,39 +183,55 @@ def split_preamble(base_tex: str | None) -> str:
     return DEFAULT_PREAMBLE
 
 
-def _emphasis_pattern(terms: list[str]) -> re.Pattern[str] | None:
-    terms = sorted({t.strip() for t in terms if t.strip()}, key=len, reverse=True)
-    if not terms:
+# Compound technology names whose first word is another technology: "React" must not be bolded
+# inside "React Native", nor "Node" inside "Node.js".
+_COMPOUND_SKILLS = ("React Native", "Spring Boot", "Node.js", "Next.js", "Vue.js", "Express.js", "Nest.js",
+                    "Ruby on Rails", "ASP.NET", "Objective-C", "Google Cloud", "Azure DevOps", "Java EE",
+                    "Visual Basic", "Amazon Web Services", "React Router", "React Navigation", "React Query")
+
+
+def _emphasis_pattern(terms: list[str], shields: list[str] | None = None) -> re.Pattern[str] | None:
+    """Match emphasised skills, and longer skill names that contain one (`shields`), so the
+    longest name wins and only exact emphasised names are bolded (see `emphasize`)."""
+    wanted = {t.strip().casefold() for t in terms if t.strip()}
+    if not wanted:
         return None
+    covering = [s for s in [*(shields or []), *_COMPOUND_SKILLS]
+                if s.strip().casefold() not in wanted and any(re.search(rf"(?<![\w+#]){re.escape(t)}(?![\w+#])",
+                                                                        s, re.IGNORECASE) for t in wanted)]
+    names = sorted({t.strip() for t in [*terms, *covering] if t.strip()}, key=len, reverse=True)
     # Technology boundaries: "Java" must not match inside "JavaScript", "C" not inside "C++".
-    return re.compile(r"(?<![\w+#])(?:" + "|".join(re.escape(t) for t in terms) + r")(?![\w+#])",
+    return re.compile(r"(?<![\w+#])(?:" + "|".join(re.escape(t) for t in names) + r")(?![\w+#])",
                       re.IGNORECASE)
 
 
-def emphasize(text: str, pattern: re.Pattern[str] | None) -> str:
+def emphasize(text: str, pattern: re.Pattern[str] | None, wanted: set[str] | None = None) -> str:
     """Escape text for LaTeX, setting matched skill names in bold. Matching happens on the raw
-    text and each piece is escaped separately, so bold can never wrap an escape sequence."""
+    text and each piece is escaped separately, so bold can never wrap an escape sequence.
+    With `wanted`, only matches that ARE an emphasised name are bolded (not a longer name)."""
     text = " ".join(text.split())
     if pattern is None:
         return esc(text)
 
     def piece(segment: str) -> str:  # like esc(), but keeps the spaces around a bold term
-        return "".join(_SPECIALS.get(ch, ch) for ch in _CONTROL.sub("", segment))
+        return "".join(_latex_char(ch) for ch in _CONTROL.sub("", segment))
 
     out, last = [], 0
     for match in pattern.finditer(text):
-        out += [piece(text[last:match.start()]), rf"\textbf{{{piece(match.group(0))}}}"]
+        bold = wanted is None or match.group(0).casefold() in wanted
+        out += [piece(text[last:match.start()]),
+                rf"\textbf{{{piece(match.group(0))}}}" if bold else piece(match.group(0))]
         last = match.end()
     out.append(piece(text[last:]))
     return "".join(out)
 
 
-def _bullets(items: list[str], pattern: re.Pattern[str] | None = None) -> list[str]:
+def _bullets(items: list[str], pattern: re.Pattern[str] | None = None, wanted: set[str] | None = None) -> list[str]:
     items = [b for b in items if b.strip()]
     if not items:
         return []
     return [r"\resumeItemListStart",
-            *[rf"    \resumeItem{{{emphasize(' '.join(_bullet_display(b).split()), pattern)}}}" for b in items],
+            *[rf"    \resumeItem{{{emphasize(' '.join(_bullet_display(b).split()), pattern, wanted)}}}" for b in items],
             r"\resumeItemListEnd"]
 
 
@@ -241,8 +290,9 @@ def heading_tech(tech: list[str], wanted: set[str], budget: int) -> list[str]:
 
 def render_body(resume: Resume) -> str:
     out = _header(resume)
-    pattern = _emphasis_pattern(resume.emphasis)
-    wanted = {t.casefold() for t in resume.emphasis}
+    known = [item for group in resume.skills for item in group.items] + [t for p in resume.projects for t in p.tech]
+    pattern = _emphasis_pattern(resume.emphasis, known)
+    wanted = {t.strip().casefold() for t in resume.emphasis}
 
     if resume.education:
         out += ["", r"\section{Education}", r"\resumeSubHeadingListStart"]
@@ -259,7 +309,7 @@ def render_body(resume: Resume) -> str:
             out += [r"    \resumeSubheading",
                     f"        {{{company}}}{{{esc(x.location)}}}",
                     f"        {{{esc(x.title)}}}{{{esc(x.dates)}}}",
-                    *_bullets(x.bullets, pattern)]
+                    *_bullets(x.bullets, pattern, wanted)]
         out.append(r"\resumeSubHeadingListEnd")
 
     if resume.projects:
@@ -271,7 +321,7 @@ def render_body(resume: Resume) -> str:
             shown_tech = heading_tech(p.tech, wanted, budget=HEADING_TECH_CHARS - len(p.name))
             tech = f" $|$ \\emph{{{esc(', '.join(shown_tech))}}}" if shown_tech else ""
             out += [r"    \resumeProjectHeading", f"        {{{name}{tech}}}{{{esc(p.year)}}}",
-                    *_bullets(p.bullets, pattern)]
+                    *_bullets(p.bullets, pattern, wanted)]
         out.append(r"\resumeSubHeadingListEnd")
 
     groups = [g for g in resume.skills if g.items]

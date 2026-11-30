@@ -4,6 +4,7 @@ from sqlalchemy import select
 from resumepilot_api.adapters.orm import ResumeSession
 from resumepilot_api.http.dependencies import CurrentUser, DbDep, OwnedSession
 from resumepilot_api.http.schemas import SessionCreate, SessionOut, SessionUpdate
+from resumepilot_api.services.ingestion import remove_files_bytes, session_files
 
 router = APIRouter(prefix="/sessions", tags=["sessions"])
 
@@ -50,6 +51,8 @@ async def update_session(
 
 @router.delete("/{session_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_session(session: OwnedSession, db: DbDep) -> Response:
-    await db.delete(session)  # files/chunks go too (ON DELETE CASCADE)
+    files = await session_files(db, session.id)
+    await db.delete(session)  # file rows/chunks go too (ON DELETE CASCADE) ...
     await db.commit()
+    await remove_files_bytes(db, files)  # ... but the bytes on disk must be removed explicitly
     return Response(status_code=status.HTTP_204_NO_CONTENT)

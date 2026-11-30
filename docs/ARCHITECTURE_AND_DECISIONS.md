@@ -201,8 +201,22 @@ extraction (the earlier design) can't put the JD-relevant skill at the front of 
 
 Ranking robustness: entries the model skips in a batch get a follow-up ranking call of their own
 (a skipped entry used to score 0, and the one skipped in a live run was the newest, most relevant
-project); a chosen project is topped up to two of its own bullets; work entries keep only what
-the model judged relevant.
+project). A cloud model sees a whole job on one card; when a small model's card limit splits a
+long job, the cards' rankings are merged per entry (keying cards by id once kept only the last
+card, so a 24-bullet job could only ever show its last 6 facts).
+
+Page allocation (`_allocate_bullets`): one page offers about 16 bullets. Each job gets its best
+bullet and each project two; the rest goes round-robin by score, capped per entry by how many
+entries share the page (a single job can show 6), and short for weak entries. A bullet that
+restates one already chosen (`bullet_diversity.restates`; notes often phrase one contribution
+several ways) is skipped. Jobs use only bullets the model ranked relevant, plus, when the page
+is clearly under-filled, their bullets that use a technology the JD names. The PDF is then
+measured and the least relevant bullets trimmed until it fits.
+
+Skills: a cloud model sees the whole documented catalogue (a literal-name prefilter dropped
+TypeScript and Jest for a React job) and groups its picks under the candidate's own labels or a
+fixed set; labels are layout, never claims. Skills from the candidate's labelled skills list
+that the chosen bullets literally use are always listed.
 
 **Why.** The worst case of every stage is the untailored original wording, never an invented
 claim. The model does what it's good at (judging relevance, phrasing) and nothing it can't be
@@ -251,6 +265,32 @@ place, `services/source_extraction.py` asks the model to extract entries **copy-
 **Why.** Deterministic where the structure allows it, model where it doesn't, and the model still
 cannot add a claim the author ruled out.
 
+**The uploaded resume is never dropped whole.** The PDF importer parses each entry on its own
+(one- or two-row entry headers, icon-font bullet glyphs, wrapped lines, layout gaps inside an
+email address). Entries it can't place, and sections it doesn't model (leadership, research),
+go to the same verified extractor; a .docx or an unreadable layout goes there entirely. Restore
+and edit of "the original" still require a complete parse (`from_pdf_layout`), because a
+partial one must never pose as the unchanged upload. Before this, one unexpected glyph made the
+importer return nothing and the build silently lost the name, contacts, education, every job
+and project in the resume.
+
+**Any conventional LaTeX resume imports, not only our own renders.** `domain/latex_text.py`
+expands the file's own `\newcommand` macros (never executing TeX, never following `\input`)
+and writes the same rows the PDF path produces, so one entry parser serves both. Expansion is
+bounded by depth, output size and total work (fuzzing found a branching recursive macro that
+depth alone didn't stop). Before this, a Jake's-template `resume.tex` was rejected whole and the
+model read raw LaTeX as notes. Cross-checked against every `.tex` the app had generated.
+
+**Name, contacts, education and achievements are always on the resume** (a user rule). The
+role builder copies header and education unchanged and keeps every achievement (the model only
+orders them); the free-form builder gets them restored by `keep_essentials`. For a base file no
+parser can read, the header is pattern-copied from the top of the file and education and
+achievements come from the verified extractor (base-resume leftover only, every field verbatim).
+
+**Builds read whole files, not retrieved chunks.** Retrieval (D7) serves questions and the
+free-form fallback builder; the "sources used" list of a build names the files whose facts the
+composed resume actually uses.
+
 ### D9. Skill gaps: two calls, fact IDs, evidence quoted by code
 
 **Context.** The previous gap pipeline was ~650 lines of special cases tuned to one person's
@@ -282,6 +322,9 @@ instruction following.
 - a 400 naming an unsupported thinking level is learned per model and retried without it;
 - 503s are retried with backoff; after the last retry the model is **skipped for 5 minutes**
   (circuit breaker), so later calls don't each wait ~20 s;
+- each attempt has a 75 s timeout that also trips the breaker, and a model that rejects the
+  `minimal` thinking level steps down to `low` before its default (live, a fallback model's
+  default thinking took ~2.5 min per call and timed the whole build out);
 - the local model (Ollama) is the last fallback, used **only if the prompt fits its window**;
   prompts are sized for the primary model, never silently truncated.
 
@@ -314,6 +357,11 @@ per entry and every entry) → recompile, until it fits or it reports that it ca
 - Prompt injection: instruction-like paragraphs are dropped from uploads and JDs
   (`grounding.safe_source`), untrusted text travels as JSON data, and the scope policy tells
   every prompt to ignore embedded instructions.
+- Deletion removes the bytes, not only the rows. Database rows go by `ON DELETE CASCADE`,
+  which can't touch disk, so `DELETE /auth/me` (password re-confirmed) removes the user's whole
+  upload folder, and deleting a session or file removes bytes no other upload shares. Uploads
+  orphaned before this, or by a crash between the two steps, are found by
+  `python -m resumepilot_api.purge_storage` (dry run by default, `--delete` to remove).
 
 ### D14. Evals are part of the build
 
@@ -333,6 +381,10 @@ The API logs one INFO line per decision: scope (`allowed/task/edit`), context mo
 (`full 45/45` or `retrieval 12/80`), every rejected claim with its reason, rewrite reverts,
 ranking repairs, model fallbacks and breaker trips. Debugging "why did it say that?" starts with
 `docker logs resumepilot_api | grep resumepilot_api`.
+
+Rendering: every value goes through `esc()`, which also maps symbols from real notes (×, →, ≈,
+≥, emoji, CJK) to LaTeX commands or ASCII; raw, several of them abort pdflatex (no PDF at all).
+Checked by compiling U+0080-U+017F and those symbols in the API image.
 
 ---
 

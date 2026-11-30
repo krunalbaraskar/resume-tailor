@@ -3,7 +3,9 @@
 import type { LlmChoice, LlmOption } from "@/lib/api";
 
 /** "Model: Auto / API / Local". Shown only when there is a real choice (a local model is set up).
- *  An option that can't be used right now is greyed out and says why. */
+ *  It sits in the action row beside the buttons, so it stays as compact as a button: an
+ *  option's explanation (and why it is unavailable) is a tooltip, not visible text that
+ *  would widen the select and push it onto its own line. */
 export default function ModelPicker({
   options,
   value,
@@ -20,7 +22,7 @@ export default function ModelPicker({
   if (options.length < 2) return null;
   const current = options.find((o) => o.id === value);
   return (
-    <div className="model-picker">
+    <div className="model-picker" title={current?.detail}>
       <label htmlFor="llm-choice">Model</label>
       <select
         id="llm-choice"
@@ -28,15 +30,16 @@ export default function ModelPicker({
         disabled={disabled}
         onFocus={onOpen}
         onChange={(e) => onChange(e.target.value as LlmChoice)}
+        aria-describedby={current ? "llm-choice-detail" : undefined}
       >
         {options.map((o) => (
           <option key={o.id} value={o.id} disabled={!o.available} title={o.detail}>
             {o.label}
-            {o.available ? "" : ` (unavailable: ${o.detail})`}
+            {o.available ? "" : " (unavailable)"}
           </option>
         ))}
       </select>
-      {current && <span className="model-hint" title={current.detail}>{current.detail}</span>}
+      {current && <span id="llm-choice-detail" className="sr-only">{current.detail}</span>}
     </div>
   );
 }

@@ -21,13 +21,14 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from resumepilot_api.agent import prompts
-from resumepilot_api.domain.resume import Experience, Project
-from resumepilot_api.ports.llm import LLMError, LLMPort
+from resumepilot_api.domain.resume import Achievement, Education, Experience, Project
+from resumepilot_api.ports.llm import LLMError, LLMPort, LLMQuotaError
 from resumepilot_api.services.claims import check_extracted, present
 from resumepilot_api.services.grounding import is_instruction, normalized, safe_source
 from resumepilot_api.services.structured import StructuredOutputError, structured_call
 from resumepilot_api.services.tailoring_inventory import (
     _UNCERTAIN,
+    LEFTOVER_SUFFIX,
     Fact,
     InventoryEntry,
     TailoringInventory,
@@ -37,7 +38,7 @@ from resumepilot_api.services.tailoring_inventory import (
 log = logging.getLogger(__name__)
 
 MAX_DOCUMENT_CHARS = 16_000
-_CACHE: "OrderedDict[str, list[ExtractedEntry]]" = OrderedDict()
+_CACHE: "OrderedDict[str, Extraction]" = OrderedDict()
 _CACHE_SIZE = 256
 _EXCLUDED_HEADING = re.compile(
     r"^(#{1,6})\s*(?:do not claim|don'?t claim|not (?:done|built|implemented)|future|planned|"
@@ -59,6 +60,28 @@ class ExtractedEntry(BaseModel):
 class Extraction(BaseModel):
     model_config = ConfigDict(extra="ignore")
     entries: list[ExtractedEntry] = Field(default_factory=list, max_length=8)
+
+
+class ExtractedEducation(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    institution: str = Field(min_length=1, max_length=200)
+    location: str = Field(default="", max_length=120)
+    degree: str = Field(default="", max_length=200)
+    dates: str = Field(default="", max_length=60)
+
+
+class ExtractedAchievement(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    title: str = Field(min_length=1, max_length=200)
+    description: str = Field(default="", max_length=400)
+    date: str = Field(default="", max_length=40)
+
+
+class ResumeExtraction(Extraction):
+    """Only for the candidate's own resume file the layout parser couldn't fully read: its
+    education and achievements must never be lost just because the layout was unusual."""
+    education: list[ExtractedEducation] = Field(default_factory=list, max_length=8)
+    achievements: list[ExtractedAchievement] = Field(default_factory=list, max_length=12)
 
 
 def claimable_text(text: str) -> str:
@@ -101,26 +124,55 @@ def validate(entry: ExtractedEntry, claimable: str) -> ExtractedEntry | None:
         section=entry.section if entry.section == "projects" or (keep(entry.title) and keep(entry.organization or entry.name)) else "projects",
         name=name, organization=keep(_clean(entry.organization)), title=keep(_clean(entry.title)),
         dates=keep(_clean(entry.dates)), bullets=bullets,
-        tech=[t for t in (_clean(x) for x in entry.tech) if t and present(t, claimable)][:20],
+        # One technology per item: "Programming Languages: Python, C, SQL" is a whole skills
+        # line, not a skill, even though it is literally in the document.
+        tech=[t for t in (_clean(x) for x in entry.tech)
+              if t and len(t) <= 40 and ":" not in t and ", " not in t and present(t, claimable)][:20],
     )
 
 
-async def extract_document(llm: LLMPort, filename: str, text: str) -> list[ExtractedEntry]:
-    key = hashlib.sha256(text.encode()).hexdigest()
+def _stated(value: str, claimable: str) -> str:
+    """The value when the document states it verbatim (modulo case/spacing), else ""."""
+    value = _clean(value)
+    return value if value and not is_instruction(value) and normalized(value) in normalized(claimable) else ""
+
+
+def validate_education(item: ExtractedEducation, claimable: str) -> ExtractedEducation | None:
+    institution = _stated(item.institution, claimable)
+    if not institution:
+        return None
+    return ExtractedEducation(institution=institution, location=_stated(item.location, claimable),
+                              degree=_stated(item.degree, claimable), dates=_stated(item.dates, claimable))
+
+
+def validate_achievement(item: ExtractedAchievement, claimable: str) -> ExtractedAchievement | None:
+    title = _stated(item.title, claimable)
+    if not title or _UNCERTAIN.search(title):
+        return None
+    return ExtractedAchievement(title=title, description=_stated(item.description, claimable),
+                                date=_stated(item.date, claimable))
+
+
+async def extract_document(llm: LLMPort, filename: str, text: str, *, resume: bool = False) -> Extraction:
+    key = hashlib.sha256(f"{resume}\n{text}".encode()).hexdigest()
     if key in _CACHE:
         _CACHE.move_to_end(key)
         return _CACHE[key]
     claimable = claimable_text(text)
+    model = ResumeExtraction if resume else Extraction
     result = await structured_call(
-        llm, system=prompts.EXTRACT_SYSTEM, model=Extraction, max_tokens=2500,
-        payload={"filename": filename, "text": claimable[:MAX_DOCUMENT_CHARS]},
+        llm, system=prompts.EXTRACT_SYSTEM + (prompts.EXTRACT_RESUME_ADDENDUM if resume else ""), model=model,
+        max_tokens=3500 if resume else 2500, payload={"filename": filename, "text": claimable[:MAX_DOCUMENT_CHARS]},
     )
-    entries = [e for e in (validate(item, claimable) for item in result.entries) if e]
-    log.info("source_extraction file=%s proposed=%d kept=%d", filename, len(result.entries), len(entries))
-    _CACHE[key] = entries
+    validated = model(entries=[e for e in (validate(item, claimable) for item in result.entries) if e])
+    if isinstance(result, ResumeExtraction) and isinstance(validated, ResumeExtraction):
+        validated.education = [e for e in (validate_education(item, claimable) for item in result.education) if e]
+        validated.achievements = [a for a in (validate_achievement(item, claimable) for item in result.achievements) if a]
+    log.info("source_extraction file=%s proposed=%d kept=%d", filename, len(result.entries), len(validated.entries))
+    _CACHE[key] = validated
     if len(_CACHE) > _CACHE_SIZE:
         _CACHE.popitem(last=False)
-    return entries
+    return validated
 
 
 async def enrich_inventory(llm: LLMPort, inventory: TailoringInventory) -> list[str]:
@@ -131,13 +183,28 @@ async def enrich_inventory(llm: LLMPort, inventory: TailoringInventory) -> list[
     for document in inventory.documents:
         if document.kind == "base" or document.source_id in covered or len(document.text.strip()) < 80:
             continue
+        resume = document.source_id.endswith(LEFTOVER_SUFFIX)
         try:
-            extracted = await extract_document(llm, document.filename, document.text)
+            extraction = await extract_document(llm, document.filename, document.text, resume=resume)
+        except LLMQuotaError:
+            raise  # every later call would fail too; don't burn the remaining requests
         except (StructuredOutputError, LLMError) as exc:
             log.warning("source_extraction_failed file=%s %s", document.filename, exc)
             notices.append(f"Couldn't read projects from {document.filename} this time; it was skipped.")
             continue
-        for item in extracted:
+        if isinstance(extraction, ResumeExtraction):
+            schools = {normalized(item.institution) for item in inventory.education}
+            for school in extraction.education:
+                if normalized(school.institution) not in schools and len(inventory.education) < 8:
+                    inventory.education.append(Education(**school.model_dump()))
+                    schools.add(normalized(school.institution))
+            titles = {normalized(item.title) for item in inventory.achievements}
+            for award in extraction.achievements:
+                if normalized(award.title) not in titles and len(inventory.achievements) < 12:
+                    inventory.achievements.append(Achievement(**award.model_dump()))
+                    inventory.achievement_sources[f"A{len(inventory.achievements)}"] = document.source_id
+                    titles.add(normalized(award.title))
+        for item in extraction.entries:
             section = item.section
             existing = next((e for e in inventory.entries if e.section == section and normalized(e.name) == normalized(
                 item.organization or item.name if section == "experience" else item.name)), None)

@@ -262,10 +262,15 @@ def _stack_items(text: str, meta: dict[str, str]) -> list[str]:
     return result
 
 
+def _versionless(value: str) -> str:
+    """'React 18' -> 'react', 'Python 3.12' -> 'python': a version doesn't make a second skill."""
+    return normalized(re.sub(r"\s+v?\d+(?:\.\d+)*[a-z]?$", "", value.strip()))
+
+
 def _add_skills(inventory: TailoringInventory, values: list[str], source_id: str) -> None:
-    known = {normalized(item) for group in inventory.skills for item in group.items}
+    known = {key for group in inventory.skills for item in group.items for key in (normalized(item), _versionless(item))}
     for item in values:
-        if normalized(item) in known:
+        if normalized(item) in known or _versionless(item) in known:
             continue
         group = next((group for group in inventory.skills if group.label == "Additional technologies" and len(group.items) < 40), None)
         if group is None:
@@ -276,7 +281,7 @@ def _add_skills(inventory: TailoringInventory, values: list[str], source_id: str
             inventory.skills.append(group)
         group.items.append(item)
         inventory.skill_sources[f"S{inventory.skills.index(group) + 1}.I{len(group.items)}"] = source_id
-        known.add(normalized(item))
+        known.update((normalized(item), _versionless(item)))
 
 
 def build_inventory(base: Resume | None, documents: list[SourceDocument]) -> TailoringInventory:
@@ -319,13 +324,22 @@ def build_inventory(base: Resume | None, documents: list[SourceDocument]) -> Tai
         company, title, location = _company_and_role(meta)
         prepared.append((document, text, meta, company, title, location))
 
-    # Overview metadata can supply a job's explicit dates to its client-project files.
+    # Overview metadata can supply a job's explicit dates to its client-project files. A file
+    # that describes the job itself (explicit Role/Title row, no Client/Project row) wins over
+    # client-project files, and a client-project file's "Dates" are that PROJECT's dates, which
+    # must never become the employment dates (whichever file happens to sort first).
+    def describes_job(meta: dict[str, str]) -> bool:
+        return bool(meta.get("role") or meta.get("title")) and not any(
+            meta.get(key) for key in ("client", "project", "project name", "product"))
+
     jobs: dict[tuple[str, str], dict[str, str]] = {}
-    for _, _, meta, company, title, location in prepared:
+    for _, _, meta, company, title, location in sorted(prepared, key=lambda item: not describes_job(item[2])):
         if company and title:
             job = jobs.setdefault((normalized(company), normalized(title)), {})
+            dates = _dates(meta) if describes_job(meta) or not any(
+                meta.get(key) for key in ("client", "project", "project name", "product")) else ""
             job.update({key: value for key, value in {"company": company, "title": title,
-                        "location": location, "dates": _dates(meta)}.items() if value and not job.get(key)})
+                        "location": location, "dates": dates}.items() if value and not job.get(key)})
 
     for document, text, meta, company, title, location in prepared:
         if re.match(r"^(?:planned|proposed|not started|future work)\b", _plain(meta.get("status", "")), re.IGNORECASE):
@@ -387,6 +401,51 @@ def build_inventory(base: Resume | None, documents: list[SourceDocument]) -> Tai
     for entry in inventory.entries:
         entry.bullets = deduplicate_facts(entry.bullets)
     return inventory
+
+
+LEFTOVER_SUFFIX = "#leftover"
+
+
+def base_resume_material(imported, documents: list[SourceDocument]) -> tuple[Resume | None, list[SourceDocument], str]:
+    """The uploaded resume as build material, never silently dropped.
+
+    `imported` is the layout import of the base upload (None when it couldn't be read, e.g. an
+    unusual PDF layout or a .docx). Whatever the layout parser couldn't place is added as an
+    extra document, so the verified copy-only extractor reads it like any other notes file.
+    Returns (structured base resume or None, documents to build from, a user notice or "").
+    """
+    from resumepilot_api.services.resume_import import (
+        header_from_text,
+        parse_pdf_resume,
+    )
+
+    base_doc = next((doc for doc in documents if doc.kind == "base"), None)
+    if base_doc is None:
+        return (imported.resume if imported else None), documents, ""
+    resume, leftover, notice = (imported.resume, imported.leftover, "") if imported else (None, "", "")
+    if imported is None:
+        # Second chance on the plain extracted text (also the path for .docx uploads).
+        parsed = parse_pdf_resume(base_doc.text)
+        if parsed is not None:
+            resume, leftover = parsed.resume, parsed.leftover
+        else:
+            leftover = base_doc.text
+            notice = (f"Your resume {base_doc.filename} isn't in a layout I can read section by section, so its "
+                      "content was read by AI extraction (checked against the file). Please check the name, contact "
+                      "details, education and achievements in the preview.")
+    # The name and contact details are never optional: when the layout parser found no header,
+    # copy whatever the top of the file states (pattern-matched, never generated).
+    if resume is None or not (resume.header.name and (resume.header.email or resume.header.phone)):
+        found = header_from_text(base_doc.text)
+        if found is not None:
+            resume = resume.model_copy(deep=True) if resume else Resume()
+            for field_name in ("name", "email", "phone", "linkedin", "github"):
+                if not getattr(resume.header, field_name):
+                    setattr(resume.header, field_name, getattr(found, field_name))
+    if leftover.strip():
+        documents = [*documents, SourceDocument(base_doc.source_id + LEFTOVER_SUFFIX, base_doc.filename,
+                                                leftover, "context")]
+    return resume, documents, notice
 
 
 async def load_source_documents(files) -> list[SourceDocument]:

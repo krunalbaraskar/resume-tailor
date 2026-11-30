@@ -91,6 +91,31 @@ def redundant_bullets(first: str, second: str) -> bool:
     return names_a <= names_b or names_b <= names_a
 
 
+_RESTATE_STOP = _STOP | {"via", "while", "so", "each", "all", "per", "one", "it"}
+
+
+def _content_words(text: str) -> set[str]:
+    return {_word(token) for token in re.findall(r"[a-z0-9+#]+(?:[./-][a-z0-9+#]+)*", _plain(text).casefold())
+            if token not in _RESTATE_STOP}
+
+
+def restates(first: str, second: str) -> bool:
+    """True when two bullets very likely describe the same piece of work in other words.
+
+    Used when CHOOSING bullets for one resume entry (never to delete source facts): notes often
+    hold several ready-made phrasings of one contribution, and a resume must not list two of
+    them. Calibrated on real notes: restatements share >= 60% of the shorter bullet's content
+    words (or >= 50% with Jaccard >= 0.3); distinct-but-related bullets about the same
+    project ("reverse-engineered the API contracts" vs "diagnosed the gateway 500") stay below.
+    """
+    a, b = _content_words(first), _content_words(second)
+    if not a or not b:
+        return False
+    shared = len(a & b)
+    overlap, jaccard = shared / min(len(a), len(b)), shared / len(a | b)
+    return overlap >= 0.6 or (overlap >= 0.5 and jaccard >= 0.3)
+
+
 def deduplicate_facts[FactT: TextFact](facts: list[FactT]) -> list[FactT]:
     """Keep one original per complete-link redundancy cluster, without renumbering IDs."""
     clusters: list[list[FactT]] = []

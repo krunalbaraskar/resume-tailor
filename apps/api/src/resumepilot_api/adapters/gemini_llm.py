@@ -22,6 +22,9 @@ log = logging.getLogger(__name__)
 # HTTP codes meaning "the service is overloaded / rate-limiting; trying again soon works".
 TRANSIENT_CODES = {429, 500, 502, 503, 504}
 DEFAULT_RETRY_DELAYS = (2.0, 5.0, 10.0)  # seconds to wait before each retry
+# Per attempt. A normal structured call takes 2-20 s; a model stuck thinking for minutes is
+# abandoned for the next one in the chain (the whole request has a 6-minute budget).
+CALL_TIMEOUT_SECONDS = 75.0
 
 # Finish reasons that mean "the model declined", as opposed to "ran out of room" etc.
 _REFUSAL_REASONS = {
@@ -58,15 +61,19 @@ class GeminiLLM:
         client: genai.Client | None = None,
         retry_delays: tuple[float, ...] = DEFAULT_RETRY_DELAYS,
         fallback_models: tuple[str, ...] = (),
+        call_timeout: float = CALL_TIMEOUT_SECONDS,
     ) -> None:
         self._client = client or genai.Client(api_key=api_key)
         self._models = (model, *[m for m in fallback_models if m and m != model])
         self._thinking_level = thinking_level.strip().upper()
         self._retry_delays = retry_delays
+        self._call_timeout = call_timeout
         # model -> (monotonic time its daily quota resets, the error to repeat until then)
         self._quota_blocked: dict[str, tuple[float, LLMQuotaError]] = {}
-        # Models that reject the configured thinking level (newer Flash models drop "minimal").
-        self._no_thinking: set[str] = set()
+        # model -> the thinking level it accepted after rejecting the configured one ("" = the
+        # model's default). Newer Flash models drop "minimal"; their default thinks so long
+        # (minutes per call, live) that "low" is tried before giving up on a level.
+        self._thinking_override: dict[str, str] = {}
         # Circuit breaker: a model that stayed overloaded through every retry is skipped for a
         # while, so each later call goes straight to the next model instead of waiting ~20 s.
         self._busy_until: dict[str, float] = {}
@@ -111,11 +118,16 @@ class GeminiLLM:
 
     # --- building requests ----------------------------------------------------------------
 
+    def _thinking_for(self, model: str) -> str:
+        return self._thinking_override.get(model, self._thinking_level)
+
     def _adapt(self, exc: errors.APIError, model: str) -> bool:
         """Learn from a 400 that names a setting this model doesn't support. True = retry."""
-        if getattr(exc, "code", None) == 400 and "thinking level" in str(exc).lower() and model not in self._no_thinking:
-            log.warning("Gemini %s rejects thinking level %s; using its default", model, self._thinking_level)
-            self._no_thinking.add(model)
+        current = self._thinking_for(model)
+        if getattr(exc, "code", None) == 400 and "thinking level" in str(exc).lower() and current:
+            fallback = "LOW" if current == "MINIMAL" else ""
+            log.warning("Gemini %s rejects thinking level %s; using %s", model, current, fallback or "its default")
+            self._thinking_override[model] = fallback
             return True
         return False
 
@@ -131,10 +143,8 @@ class GeminiLLM:
             # same gap analysis or ranking every time, so sampling is turned off.
             kwargs["response_json_schema"] = json_schema
             kwargs["temperature"] = 0.0
-        if self._thinking_level and model not in self._no_thinking:
-            kwargs["thinking_config"] = types.ThinkingConfig(
-                thinking_level=types.ThinkingLevel(self._thinking_level)
-            )
+        if level := self._thinking_for(model):
+            kwargs["thinking_config"] = types.ThinkingConfig(thinking_level=types.ThinkingLevel(level))
         return types.GenerateContentConfig(**kwargs)
 
     @staticmethod
@@ -166,12 +176,19 @@ class GeminiLLM:
         attempt = 0
         while True:
             try:
-                response = await self._client.aio.models.generate_content(
-                    model=model,
-                    contents=self._contents(messages),
-                    config=self._config(system, max_tokens, json_mode, json_schema, model),
-                )
+                # One stuck call must not eat the whole request budget: treat it like an
+                # overload, so the circuit breaker skips this model and the next one is tried.
+                async with asyncio.timeout(self._call_timeout):
+                    response = await self._client.aio.models.generate_content(
+                        model=model,
+                        contents=self._contents(messages),
+                        config=self._config(system, max_tokens, json_mode, json_schema, model),
+                    )
                 break
+            except TimeoutError as exc:
+                log.warning("Gemini %s took over %.0fs; trying the next model", model, self._call_timeout)
+                self._busy_until[model] = time.monotonic() + BUSY_COOLDOWN_SECONDS
+                raise LLMBusyError(f"{model} timed out") from exc
             except errors.APIError as exc:
                 if self._adapt(exc, model):
                     continue
