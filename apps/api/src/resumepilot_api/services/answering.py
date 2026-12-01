@@ -45,14 +45,16 @@ from resumepilot_api.services.bullet_rewrite import rewrite_bullets
 from resumepilot_api.services.context_budget import TAILOR_PROMPT_OVERHEAD, fit_evidence
 from resumepilot_api.services.draft_quality import incomplete_reason
 from resumepilot_api.services.grounding import contains_skill
-from resumepilot_api.services.guard import RequestIntent
+from resumepilot_api.services.intent import RequestIntent
 from resumepilot_api.services.parsing import ParseError
 from resumepilot_api.services.removal_targets import extract_targets, resolve_targets
 from resumepilot_api.services.resume_editor import (
     apply_layout,
+    describe_changes,
     nothing_changed_reply,
     page_fill,
     plan_edit,
+    without_last_addition,
 )
 from resumepilot_api.services.resume_edits import (
     EditError,
@@ -283,8 +285,7 @@ async def tailor_events(
     base_file = next((file for file in source_files if file.kind == "base"), None)
     # A change to the current version is reasoned about over ALL the material: the uploaded
     # resume, every documented fact and retrieved passages (see services/resume_editor.py).
-    editing = bool(previous and intent and intent.edit in ("rewrite", "none") and not use_uploaded_source
-                   and not (intent.edit == "none" and intent.target_pages))
+    editing = bool(previous and intent and intent.edit == "rewrite" and intent.goal and not use_uploaded_source)
     if base_file and (use_uploaded_source or editing or not previous):
         try:
             imported = await import_uploaded_resume(base_file)
@@ -417,15 +418,19 @@ async def tailor_events(
     edited = None
     page_limit = 1
     edit_template = base_tex
+    measured = False  # did any candidate layout produce a readable PDF?
 
     async def measure(candidate: Resume) -> int | None:
         """Pages of a candidate layout, on the same template the saved version will use."""
-        nonlocal edit_template
+        nonlocal edit_template, measured
         if compiler is None:
             return None
         try:
-            return count_pages(await compiler.compile(render_tex(candidate, edit_template)))
+            pages = count_pages(await compiler.compile(render_tex(candidate, edit_template)))
+            measured = measured or pages is not None
+            return pages
         except CompileError:
+            log.warning("A candidate layout did not compile", exc_info=True)
             if edit_template is None:
                 return None
             edit_template = None
@@ -435,27 +440,43 @@ async def tailor_events(
         if editing:
             current = Resume.model_validate(previous)
             page_limit = count_pages(previous_output.pdf) or 1 if previous_output.pdf else 1
-            fill = page_fill(previous_output.pdf)
-            edited = await plan_edit(
-                llm, current, inventory, evidence, question, complete_jd,
-                {"pages": page_limit, "percent_filled": round(fill * 100) if fill is not None else None,
-                 "text_size_percent": current.layout.scale, "compact": current.layout.compact},
-                edit_history or [])
+            edited = await plan_edit(llm, current, inventory, evidence, question, complete_jd, intent.goal)
             resume = edited.resume
-            # Extra content may need the compact layout to stay on the same page.
-            if (resume.model_dump() != previous and not (edited.fill_page or target_pages)
-                    and not resume.layout.compact and ((await measure(resume)) or 0) > page_limit):
-                resume = resume.model_copy(update={"layout": Layout(compact=True)}, deep=True)
+            no_room = False
+            # Extra content stays on the page it was on: the compact layout first, then fewer lines.
+            if resume.model_dump() != previous and not target_pages and ((await measure(resume)) or 0) > page_limit:
+                if current.layout.tall:  # they asked for a full page: refit the text to the new content
+                    resume = await apply_layout(resume, "unchanged", True, measure, page_limit)
+                elif not resume.layout.compact:
+                    resume = resume.model_copy(update={"layout": Layout(compact=True)}, deep=True)
+                if ((await measure(resume)) or 0) > page_limit:
+                    resume = resume.model_copy(update={"layout": Layout(compact=True, tall=current.layout.tall)}, deep=True)
+                # Their own original content is never trimmed: they asked for exactly that.
+                while not edited.goal.as_uploaded and ((await measure(resume)) or 0) > page_limit:
+                    fewer = without_last_addition(current, resume)
+                    if fewer is None:
+                        break
+                    resume = fewer
+                edited.summary = describe_changes(current, resume)
+                no_room = not edited.summary
+                if no_room:
+                    resume = current
             if edited.fill_page or edited.text_size != "unchanged":
                 resume = await apply_layout(resume, edited.text_size, edited.fill_page, measure, page_limit)
                 if resume.layout != current.layout:
                     edited.summary.append("adjusted the text size and spacing")
             if resume.model_dump() == previous:
-                if edited.fill_page or edited.text_size != "unchanged":
-                    answer = (f"The page can't hold larger text: version {previous_output.version} already uses the largest size "
-                              f"that fits on {page_limit} page{'s' if page_limit != 1 else ''}. Nothing was changed."
-                              if compiler is not None else
-                              "I couldn't measure the page because no PDF compiler is available, so nothing was changed.")
+                pages = f"{page_limit} page{'s' if page_limit != 1 else ''}"
+                if no_room:
+                    answer = (f"There's no room for more on {pages}, even in the most compact layout, so nothing was changed. "
+                              "Remove or shorten something first, or tell me to allow another page.")
+                elif edited.goal.about == "layout" or edited.fill_page or edited.text_size != "unchanged":
+                    answer = ("I couldn't measure the page because the PDF couldn't be built, so nothing was changed."
+                              if not measured and (edited.fill_page or edited.text_size == "larger") else
+                              "The text is already at the smallest readable size, so nothing was changed."
+                              if edited.text_size == "smaller" and not edited.fill_page else
+                              f"Larger text or spacing would push this version past {pages}, so nothing was changed. "
+                              "Remove or shorten something first, or tell me to allow another page.")
                 else:
                     answer = nothing_changed_reply(current, inventory, question, edited.goal, edited.reverted)
                 async for event in canned_events(user_id, session_id, question, answer, "tailor"):
@@ -671,6 +692,8 @@ async def tailor_events(
         if edited.reverted:
             answer += (f" Kept the original wording of {edited.reverted} line{'s' if edited.reverted != 1 else ''} "
                        "because the new wording added details not in your files.")
+        if edited.goal.claim:
+            answer += " I only used what your files say; anything else you mentioned needs a document that shows it."
         reached = page_fill(pdf) if edited.fill_page else None
         if reached is not None and reached < 0.9:
             answer += (f" The text is as large as it should go, and about {round((1 - reached) * 100)}% of the page is "

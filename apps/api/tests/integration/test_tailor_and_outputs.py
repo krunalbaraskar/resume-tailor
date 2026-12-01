@@ -214,8 +214,8 @@ def test_an_overloaded_model_gives_a_clear_message_not_a_generic_error(client, m
 
     class BusyLLM:  # the scope decision works; every generation call is overloaded
         async def complete(self, *, system, messages, max_tokens, effort="low"):
-            from resumepilot_api.agent.prompts import CLASSIFIER_SYSTEM, EXTRACT_SYSTEM
-            if system == CLASSIFIER_SYSTEM:
+            from resumepilot_api.agent.prompts import ASSISTANT_SYSTEM, EXTRACT_SYSTEM
+            if system == ASSISTANT_SYSTEM:
                 return fake_intent(messages[-1]["content"])
             if system == EXTRACT_SYSTEM:
                 return fake_reply(system, messages[-1]["content"])
@@ -239,8 +239,8 @@ def test_a_used_up_quota_is_explained_plainly_not_called_an_overload(client, mak
 
     class OutOfQuota:
         async def complete(self, *, system, messages, max_tokens, effort="low"):
-            from resumepilot_api.agent.prompts import CLASSIFIER_SYSTEM
-            if system == CLASSIFIER_SYSTEM:
+            from resumepilot_api.agent.prompts import ASSISTANT_SYSTEM
+            if system == ASSISTANT_SYSTEM:
                 return fake_intent(messages[-1]["content"])
             raise LLMQuotaError(reason, 42480)
 

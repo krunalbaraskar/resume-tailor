@@ -1,7 +1,7 @@
 """Execute a model-selected edit on an existing structured resume without regenerating it."""
 
 from resumepilot_api.domain.resume import Resume
-from resumepilot_api.services.guard import RequestIntent
+from resumepilot_api.services.intent import RequestIntent
 
 SECTIONS = {
     "projects": ("P", "name"), "experience": ("W", "company"),

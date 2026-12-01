@@ -1,6 +1,6 @@
 import pytest
 
-from resumepilot_api.services.guard import RequestIntent
+from resumepilot_api.services.intent import RequestIntent
 from resumepilot_api.services.removal_targets import resolve_targets
 from resumepilot_api.services.resume_edits import EditError
 
@@ -12,7 +12,7 @@ DOCUMENT = {
 
 
 def plan(reference, **kwargs):
-    return RequestIntent(allowed=True, task="tailor", edit="remove", remove_ids=["W1"],
+    return RequestIntent(task="tailor", edit="remove", remove_ids=["W1"],
                          remove_targets=[{"section": "projects", "reference": reference, **kwargs}])
 
 
@@ -34,7 +34,7 @@ def test_model_cannot_quote_a_different_name_than_the_one_in_the_current_request
 
 def test_bare_row_ids_have_no_deletion_authority():
     with pytest.raises(EditError):
-        resolve_targets(DOCUMENT, RequestIntent(allowed=True, task="tailor", edit="remove", remove_ids=["W1"]),
+        resolve_targets(DOCUMENT, RequestIntent(task="tailor", edit="remove", remove_ids=["W1"]),
                         "remove Amazon ML")
 
 
@@ -101,3 +101,10 @@ async def test_invented_quote_from_extraction_is_rejected_before_execution():
 
     with pytest.raises(EditError):
         await extract_targets(BadExtractor(), "remove the Amazon ML project")
+
+
+def test_a_name_is_found_when_the_model_guessed_the_wrong_section_but_not_against_a_stated_one():
+    ids, absent = resolve_targets(DOCUMENT, plan("Success Numbers"), "remove success numbers")
+    assert ids == ["W1"] and not absent
+    ids, absent = resolve_targets(DOCUMENT, plan("Success Numbers project"), "remove the success numbers project")
+    assert ids == [] and absent

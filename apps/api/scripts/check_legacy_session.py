@@ -20,7 +20,7 @@ from resumepilot_api.adapters.orm import Chunk, Output, ResumeSession, UploadedF
 from resumepilot_api.core.config import settings
 from resumepilot_api.core.security import create_access_token
 from resumepilot_api.domain.saved_resume import output_resume
-from resumepilot_api.services.guard import RequestIntent
+from resumepilot_api.services.intent import RequestIntent
 from resumepilot_api.services.resume_edits import apply_selection_edit, resume_entries
 
 
@@ -89,7 +89,7 @@ def run(session_id, source_version, recover=False):
             matching_ids = [entry["id"] for entry in resume_entries(baseline)
                             if entry["section"] == "projects" and "Amazon ML Challenge" in entry["name"]]
             assert len(matching_ids) == 1
-            expected = apply_selection_edit(baseline, RequestIntent(allowed=True, task="tailor", edit="remove",
+            expected = apply_selection_edit(baseline, RequestIntent(task="tailor", edit="remove",
                                                                   remove_ids=matching_ids)).model_dump()
             assert removed == expected, "Deletion changed unrelated content"
             report["checks"].append({"operation": "remove_one_project", "version": result["version"],

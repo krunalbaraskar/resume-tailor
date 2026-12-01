@@ -7,8 +7,9 @@ from sqlalchemy.orm import Session
 from test_chat import chat, setup_session
 from test_tailor_and_outputs import output_event
 
+from resumepilot_api.adapters.fake_llm import decision_reply
 from resumepilot_api.adapters.orm import Output, ResumeSession
-from resumepilot_api.agent.prompts import CLASSIFIER_SYSTEM
+from resumepilot_api.agent.prompts import ASSISTANT_SYSTEM
 from resumepilot_api.core.config import settings
 from resumepilot_api.domain.latex_render import render_tex
 from resumepilot_api.domain.resume import Resume
@@ -36,12 +37,12 @@ class Interpreter:
         from resumepilot_api.services.removal_targets import EXTRACTION_SYSTEM
         if kwargs["system"] == EXTRACTION_SYSTEM:
             return json.dumps({"targets": self.decision.get("remove_targets", [{"section": "projects", "reference": kwargs["messages"][0]["content"]}])})
-        assert kwargs["system"] == CLASSIFIER_SYSTEM, "An edit must not regenerate the whole resume"
+        assert kwargs["system"] == ASSISTANT_SYSTEM, "An edit must not regenerate the whole resume"
         self.calls.append(json.loads(kwargs["messages"][0]["content"]))
         decision = dict(self.decision)
         if decision.get("edit") == "remove" and "remove_targets" not in decision:
             decision["remove_targets"] = [{"section": "projects", "reference": self.calls[-1]["request"]}]
-        return json.dumps(decision)
+        return decision_reply(**{key: value for key, value in decision.items() if key not in ("remove_ids", "remove_targets")})
 
 
 class TexCompiler:
@@ -70,7 +71,7 @@ def test_under_one_page_creates_a_measured_new_version_without_full_generation(c
     tex = client.get(f"/outputs/{out['output_id']}/tex", headers=user.headers).text
     assert tex.count("\\resumeItem{") < 5 and "Ada Example" in tex
     assert len(llm.calls) == 1
-    assert "Amazon ML Challenge" in json.dumps(llm.calls[0]["session"])
+    assert "Amazon ML Challenge" in json.dumps(llm.calls[0]["resume"])
 
 
 def test_remove_amazon_ml_is_applied_to_current_version_and_does_not_restore_it(client, make_user, monkeypatch):
@@ -186,7 +187,7 @@ def test_a_version_from_another_session_cannot_be_used_as_an_edit_base(client, m
     assert not llm.calls
 
 
-@pytest.mark.parametrize("edit", ["fit", "none"])
+@pytest.mark.parametrize("edit", ["fit"])
 def test_page_limit_discards_stray_removal_ids_in_a_non_deletion_plan(client, make_user, monkeypatch, edit):
     llm = Interpreter({"allowed": True, "task": "tailor", "edit": edit, "target_pages": 1,
                        "remove_ids": ["P1", "P2", "P3"]})
@@ -205,16 +206,15 @@ def test_an_edit_the_model_cannot_plan_changes_nothing(client, make_user, monkey
     """The whole resume is never regenerated for an edit, so a bad reply has nothing to discard."""
     class BadRewrite:
         async def complete(self, **kwargs):
-            if kwargs["system"] == CLASSIFIER_SYSTEM:
-                return json.dumps({"allowed": True, "task": "tailor", "edit": "rewrite", "target_pages": 1,
-                                   "remove_ids": ["P1"]})
+            if kwargs["system"] == ASSISTANT_SYSTEM:
+                return decision_reply(task="tailor", edit="rewrite", entries=["P1"], additions="some")
             return json.dumps({"skills": [{"label": "Languages", "items": ["Python"]}]})
 
     monkeypatch.setattr(chat_router, "get_llm", lambda: BadRewrite())
     user = make_user()
     sid = seed(client, user, current_resume())
     events = chat(client, user, sid, "rephrase the summary for this role")
-    assert events[-1][0] == "error" and "Nothing was changed" in events[-1][1]["message"]
+    assert "didn't change anything" in "".join(data["text"] for event, data in events if event == "token")
     assert not any(event == "output" for event, _ in events)
     assert len(client.get("/outputs", params={"session_id": sid}, headers=user.headers).json()) == 1
 
@@ -279,8 +279,8 @@ def test_default_good_resume_restores_a_complete_snapshot_instead_of_generating_
 def test_first_generation_of_a_skills_only_document_does_not_publish_a_successful_resume(client, make_user, monkeypatch):
     class SparseModel:
         async def complete(self, **kwargs):
-            if kwargs["system"] == CLASSIFIER_SYSTEM:
-                return json.dumps({"allowed": True, "task": "tailor", "edit": "rebuild"})
+            if kwargs["system"] == ASSISTANT_SYSTEM:
+                return decision_reply(task="tailor", edit="rebuild")
             return json.dumps({"skills": [{"label": "Languages", "items": ["Python"]}]})
 
     monkeypatch.setattr(chat_router, "get_llm", lambda: SparseModel())
@@ -319,3 +319,25 @@ def test_restore_version_number_requires_evidence_in_the_current_request(client,
         result = db.get(Output, uuid.UUID(out["output_id"])).resume
     engine.dispose()
     assert result["projects"][0]["name"] == expected_name
+
+
+def test_earlier_messages_are_loaded_only_when_a_message_cannot_stand_alone(client, make_user, monkeypatch):
+    class Unsure:
+        def __init__(self):
+            self.seen = []
+
+        async def complete(self, **kwargs):
+            payload = json.loads(kwargs["messages"][0]["content"])
+            self.seen.append(payload)
+            if "recent_messages" in payload or payload["request"] != "do that again":
+                return decision_reply(allowed=False)
+            return decision_reply(task="tailor", action="ask", reply="Which part?")
+
+    llm = Unsure()
+    monkeypatch.setattr(chat_router, "get_llm", lambda: llm)
+    user = make_user()
+    sid = seed(client, user, current_resume())
+    chat(client, user, sid, "fill the page")
+    chat(client, user, sid, "do that again")
+    assert ["recent_messages" in payload for payload in llm.seen] == [False, False, True]
+    assert llm.seen[-1]["recent_messages"] == ["fill the page"]

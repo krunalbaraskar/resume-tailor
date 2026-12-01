@@ -31,8 +31,8 @@ ANSWER = json.dumps({"status": "answered", "points": [
 
 
 def scripted(system, messages):
-    from resumepilot_api.agent.prompts import ANSWER_SYSTEM, CLASSIFIER_SYSTEM
-    if system == CLASSIFIER_SYSTEM:
+    from resumepilot_api.agent.prompts import ANSWER_SYSTEM, ASSISTANT_SYSTEM
+    if system == ASSISTANT_SYSTEM:
         return fake_intent(messages[-1]["content"])
     return ANSWER if system == ANSWER_SYSTEM else "{}"
 
@@ -72,13 +72,13 @@ class LocalStub:
 def fresh_probe_cache(monkeypatch):
     from resumepilot_api.adapters.fake_llm import FakeLLM
     from resumepilot_api.agent import graph
-    from resumepilot_api.services.guard import check_scope
+    from resumepilot_api.services.assistant import decide
 
-    async def allowed(text, llm, context=""):
-        return await check_scope(text, FakeLLM(), context)
+    async def decided(llm, catalog, payload):
+        return await decide(FakeLLM(), catalog, payload)
 
-    # Provider selection tests isolate generation failures from the independent classifier.
-    monkeypatch.setattr(graph, "check_scope", allowed)
+    # Provider selection tests isolate generation failures from the assistant's own decision.
+    monkeypatch.setattr(graph, "decide", decided)
     llm_router._probe_cache.clear()
     yield
     llm_router._probe_cache.clear()

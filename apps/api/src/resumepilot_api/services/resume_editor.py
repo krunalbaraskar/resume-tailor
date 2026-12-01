@@ -9,10 +9,12 @@ the page") is not matched to a list of commands. The model reads the request tog
 - passages found by hybrid search (RAG) for this request;
 - the job description and the recent conversation;
 
-and decides what the resume should contain. It works in two steps: first what the request means
-and which entries and material it needs (EditGoal), then, reading only that material, what those
-entries should say (EditPlan). A small model shown everything at once drifts into rewriting
-whatever it sees. Its answer names lines by id, so a claim is always tied to the file it came from. Code then enforces what the model cannot be trusted with:
+and decides what the resume should contain. The assistant (services/assistant.py) first works out
+what the request means and which entries and material it needs (EditGoal); then, reading only
+that material, the model decides what those entries should say (EditPlan). A small model shown
+everything at once drifts into rewriting whatever it sees. Its answer names lines by id, so a
+claim is always tied to the file it came from. Code then enforces what the model cannot be
+trusted with:
 
 - a line can only go to the entry it belongs to;
 - reworded text is checked against its source line (services/claims.py), else the source is used;
@@ -26,15 +28,19 @@ import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
-from typing import Any, Literal
+from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from resumepilot_api.agent import prompts
 from resumepilot_api.domain.entities import Evidence
-from resumepilot_api.domain.latex_render import display_text, keeps_stacks
+from resumepilot_api.domain.latex_render import (
+    BOTTOM_MARGIN_PT,
+    display_text,
+    keeps_stacks,
+)
 from resumepilot_api.domain.resume import Layout, Resume
-from resumepilot_api.ports.llm import LLMMessage, LLMPort
+from resumepilot_api.ports.llm import LLMPort
 from resumepilot_api.services.bullet_diversity import restates
 from resumepilot_api.services.claims import (
     check_extracted,
@@ -47,6 +53,7 @@ from resumepilot_api.services.grounding import (
     normalized,
     safe_source,
 )
+from resumepilot_api.services.intent import EditGoal
 from resumepilot_api.services.removal_targets import tokens
 from resumepilot_api.services.structured import payload_size, structured_call
 from resumepilot_api.services.tailoring_inventory import (
@@ -59,6 +66,8 @@ log = logging.getLogger(__name__)
 CLOUD_EDIT_CHARS = 60_000
 MAX_EDIT_TOKENS = 1500  # ids are short; stays within the local adapter's output reserve
 MAX_BULLETS = 10  # domain limit per entry
+MAX_ADDED = 3  # "more" adds a few lines; "everything" adds all
+MAX_OFFERED_SMALL = 10  # further lines of one entry a small model compares reliably
 NARRATIVE = {"experience": ("W", "company"), "projects": ("P", "name")}
 
 
@@ -69,21 +78,32 @@ class EditLine(BaseModel):
 
 
 class EntryEdit(BaseModel):
+    """`lines` is a list of ids; text appears only in `reword`. Copying every line's text made a
+    7B model overflow its reply on a job with 28 documented lines."""
     model_config = ConfigDict(extra="ignore")
     entry: str = Field(min_length=1, max_length=10)
-    keep: bool = True
     lines: list[EditLine] = Field(default_factory=list, max_length=40)
 
+    @model_validator(mode="before")
+    @classmethod
+    def _ids_to_lines(cls, data):
+        if not isinstance(data, dict) or not isinstance(data.get("lines"), list):
+            return data
+        reword = {row["id"]: row.get("text", "") for row in data.get("reword") or [] if isinstance(row, dict) and "id" in row}
+        return {**data, "lines": [{"id": row, "text": reword.get(row, "")} if isinstance(row, str) else row
+                                  for row in data["lines"]]}
 
-class EditGoal(BaseModel):
-    """What the request means and what is needed to do it, decided before reading material."""
-    model_config = ConfigDict(extra="ignore")
-    understanding: str = Field(default="", max_length=600)
-    about: Literal["content", "layout", "both"]
-    text_size: Literal["unchanged", "larger", "smaller"] = "unchanged"
-    fill_page: bool = False
-    entries: list[str] = Field(default_factory=list, max_length=24)
-    as_uploaded: bool = False  # wants the uploaded resume's own wording
+
+def plan_schema(entries: list[str], ids: list[str]) -> dict:
+    line = {"type": "string", "enum": ids or ["none"]}
+    reword = {"type": "object", "required": ["id", "text"], "properties": {"id": line, "text": {"type": "string", "maxLength": 320}}}
+    change = {"type": "object", "required": ["entry", "lines", "reword"], "properties": {
+        "entry": {"type": "string", "enum": entries or ["none"]},
+        "lines": {"type": "array", "items": line, "minItems": 1, "maxItems": 24},
+        "reword": {"type": "array", "items": reword, "maxItems": 10}}}
+    return {"type": "object", "required": ["changes", "order"], "properties": {
+        "changes": {"type": "array", "items": change, "maxItems": max(len(entries), 1)},
+        "order": {"type": "array", "items": {"type": "string", "enum": entries or ["none"]}, "maxItems": 24}}}
 
 
 class EditPlan(BaseModel):
@@ -112,6 +132,7 @@ class Slot:
     current: list[str] = field(default_factory=list)
     documented: list[str] = field(default_factory=list)
     original: set[str] = field(default_factory=set)  # lines the uploaded resume states
+    source_order: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass
@@ -138,15 +159,22 @@ def _alike(first: str, second: str) -> bool:
                                and SequenceMatcher(None, first, second).ratio() >= 0.84)
 
 
+# Words people use about the document itself. A project called "Resume Tailor" or "Page Builder"
+# is not named by "fill the resume gap"; its full name still is.
+_DOCUMENT_WORDS = {"resume", "cv", "page", "project", "projects", "experience", "work", "job", "skills", "section",
+                   "the", "and", "for", "with", "app", "application", "system", "tool", "web", "data", "development",
+                   "software", "engineering", "full", "stack", "open", "source"}
+
+
 def mentioned(name: str, request: str) -> bool:
     """Does the request name this entry? Used to rank context and to permit a removal."""
     asked = tokens(request)
-    words = [word for word in tokens(name) if len(word) >= 3]
-    if not words:
-        return False
     compact = "".join(tokens(name))
     if len(compact) >= 5 and compact in "".join(asked):
         return True
+    words = [word for word in tokens(name) if len(word) >= 3 and word not in _DOCUMENT_WORDS]
+    if not words:
+        return False
     return any(_alike(words[0], word) for word in asked) or sum(
         any(_alike(word, other) for other in asked) for word in words) * 2 > len(words)
 
@@ -187,6 +215,7 @@ def build_catalog(resume: Resume, inventory: TailoringInventory, evidence: list[
                     slot.documented.append(key)
                 if stated:
                     slot.original.add(key)
+                    slot.source_order.setdefault(key, len(slot.source_order))
     for slot_id, section, prefix, text_of in (("EDU", "education", "E", _school_text), ("ACH", "achievements", "A", _award_text)):
         slot = Slot(slot_id, section, section, None, True)
         current = list(getattr(resume, section))
@@ -221,33 +250,37 @@ def build_catalog(resume: Resume, inventory: TailoringInventory, evidence: list[
             uploaded = {normalized(item) for item in group.items} if group else set()
             slot.documented = [key for key in pool if normalized(lines[key].text) in uploaded]
             slot.original = {key for key in [*slot.current, *slot.documented] if normalized(lines[key].text) in uploaded}
+            order = [normalized(item) for item in group.items] if group else []
+            slot.source_order = {key: order.index(normalized(lines[key].text)) for key in slot.original}
     for index, chunk in enumerate(evidence, 1):
         lines[f"R{index}"] = Line("", "", passage=safe_source(chunk.content),
                                   where=" · ".join(part for part in (chunk.filename, chunk.section_name) if part))
     return Catalog(slots, lines, pool)
 
 
-def _slot_payload(catalog: Catalog, slot: Slot, documented: list[str], as_uploaded: bool) -> dict:
-    """Only the lists this request needs: what is shown, what the uploaded resume said, the rest."""
+def original_lines(slot: Slot) -> list[str]:
+    """The uploaded resume's own lines for this entry, in the order the file states them."""
+    number = {key: index for index, key in enumerate([*slot.documented, *slot.current])}
+    return sorted(slot.original, key=lambda key: slot.source_order.get(key, number[key]))
+
+
+def _slot_payload(catalog: Catalog, slot: Slot, documented: list[str]) -> dict:
+    """What is shown, what the uploaded resume said, what else is documented."""
     def rows(keys: list[str]) -> list[dict]:
         return [{"id": key, "text": catalog.lines[key].text} for key in keys]
 
-    original = [key for key in [*slot.current, *documented] if key in slot.original]
     meta = {name: value for name in ("title", "dates", "year") if (value := getattr(slot.data, name, ""))}
-    lists = {}
-    if as_uploaded and original:
-        lists["uploaded_resume_lines"] = rows(original)
-    else:
-        lists["shown_now"] = rows(slot.current)
-        new = [key for key in documented if key in slot.original]
-        lists |= {"uploaded_resume_lines": rows(new)} if new else {}
-        rest = [key for key in documented if key not in slot.original]
-        lists |= {"other_documented_lines": rows(rest)} if rest else {}
+    lists = {"shown_now": rows(slot.current)}
+    new = [key for key in documented if key in slot.original]
+    lists |= {"uploaded_resume_lines": rows(new)} if new else {}
+    rest = [key for key in documented if key not in slot.original]
+    lists |= {"other_documented_lines": rows(rest)} if rest else {}
     return {"entry": slot.id, "section": slot.section, "name": slot.name, **meta, "on_resume": slot.on_resume, **lists}
 
 
 SECTION_WORDS = {
-    "experience": ("experience", "internship", "internships", "job", "jobs", "employment"),
+    # Not "job" or "internship": those usually mean the role being applied for.
+    "experience": ("experience", "employment"),
     "projects": ("project", "projects"), "education": ("education", "qualification", "qualifications"),
     "skills": ("skill", "skills"), "achievements": ("achievement", "achievements", "award", "awards"),
 }
@@ -271,15 +304,6 @@ def named_slots(catalog: Catalog, request: str) -> set[str]:
     return by_name | {slot.id for slot in catalog.slots.values() if slot.section in sections - covered}
 
 
-def goal_payload(catalog: Catalog, request: str, page: dict, history: list[LLMMessage]) -> dict:
-    # A request that stands on its own must not inherit the goal of an earlier one.
-    earlier = [] if named_slots(catalog, request) else [
-        row["content"][:300] for row in history if row["role"] == "user" and row["content"] != request]
-    return {"request": request, "recent_messages": earlier[-2:], "page": page,
-            "entries": [{"id": slot.id, "section": slot.section, "name": slot.name, "on_resume": slot.on_resume}
-                        for slot in catalog.slots.values()]}
-
-
 def edit_payload(catalog: Catalog, goal: EditGoal, request: str, jd: str, budget: int | None) -> dict:
     """The chosen entries with the material the goal asked for, inside the model's real window.
 
@@ -289,21 +313,25 @@ def edit_payload(catalog: Catalog, goal: EditGoal, request: str, jd: str, budget
     room = (budget or CLOUD_EDIT_CHARS) - len(prompts.EDIT_SYSTEM) - 900
     small = room < 25_000
     chosen = [catalog.slots[key] for key in dict.fromkeys(goal.entries) if key in catalog.slots]
-    asked = set(tokens(request))
+    asked, wanted = set(tokens(request)), {word for word in tokens(jd) if len(word) >= 4}
     payload: dict = {"request": request, "goal": goal.understanding, "job": safe_source(jd)[:1500 if small else 6000],
-                     "entries": [_slot_payload(catalog, slot, [], goal.as_uploaded) for slot in chosen]}
+                     "entries": [_slot_payload(catalog, slot, []) for slot in chosen]}
     used = payload_size("", payload)
     kept: list[str] = []
-    available = [(slot, key) for slot in chosen for key in slot.documented]
-    available.sort(key=lambda row: (row[1] not in row[0].original, -len(set(tokens(catalog.lines[row[1]].text)) & asked)))
+    # Lines nobody asked to add are not loaded: shown ten extra lines, a small model uses them.
+    available = [(slot, key) for slot in chosen for key in slot.documented
+                 if goal.additions != "none" or not slot.on_resume]
+    available.sort(key=lambda row: (row[1] not in row[0].original, -len(set(tokens(catalog.lines[row[1]].text)) & asked),
+                                   -len(set(tokens(catalog.lines[row[1]].text)) & wanted)))
     for owner, key in available:
         cost = len(catalog.lines[key].text) + 70
-        if used + cost <= room and (key in owner.original or not goal.as_uploaded):
+        shown = sum(kept_key in owner.documented for kept_key in kept)
+        if used + cost <= room and shown < (MAX_OFFERED_SMALL if small else 40):
             kept.append(key)
             used += cost
-    payload["entries"] = [_slot_payload(catalog, slot, [key for key in slot.documented if key in kept], goal.as_uploaded)
+    payload["entries"] = [_slot_payload(catalog, slot, [key for key in slot.documented if key in kept])
                           for slot in chosen]
-    if goal.as_uploaded:
+    if goal.additions == "none":
         return payload
     if any(slot.section == "skills" for slot in chosen):
         payload["skills_not_listed"] = []
@@ -369,13 +397,13 @@ def _repair_ids(catalog: Catalog, slot: Slot, planned: list[EditLine]) -> list[E
     return repaired
 
 
-def apply_plan(resume: Resume, catalog: Catalog, goal: EditGoal, plan: EditPlan, request: str) -> EditResult:
-    """Materialise the plan. Anything it doesn't mention is copied unchanged."""
+def apply_plan(resume: Resume, catalog: Catalog, goal: EditGoal, plan: EditPlan) -> EditResult:
+    """Materialise the plan. Anything it doesn't mention is copied unchanged, and a plan cannot
+    delete an entry: a 7B model once answered "increase <job> content" with a deletion. Removing
+    entries has its own path, verified against the user's words (removal_targets.py)."""
     result = resume.model_copy(deep=True)
-    summary: list[str] = []
     reverted = 0
     built: dict[str, Any] = {}
-    dropped: set[str] = set()
     # A new skill is listed once: in the group the candidate's own files put it in, if planned.
     home: dict[str, str] = {}
     for change in plan.changes:
@@ -388,13 +416,7 @@ def apply_plan(resume: Resume, catalog: Catalog, goal: EditGoal, plan: EditPlan,
                 home[line.id] = slot.id
     for change in plan.changes:
         slot = catalog.slots.get(change.entry)
-        if slot is None or slot.id in built or slot.id in dropped:
-            continue
-        if not change.keep:
-            # Deleting a whole entry needs the user's own words, not only the model's judgement.
-            if slot.on_resume and slot.section in NARRATIVE and mentioned(slot.name, request):
-                dropped.add(slot.id)
-                summary.append(f"removed {slot.name}")
+        if slot is None or slot.id in built:
             continue
         texts: list[str] = []
         values: list[Any] = []
@@ -418,6 +440,8 @@ def apply_plan(resume: Resume, catalog: Catalog, goal: EditGoal, plan: EditPlan,
             reverted += rejected
             if text and not any(restates(text, other) or normalized(text) == normalized(other) for other in texts):
                 texts.append(text)
+        if slot.section in NARRATIVE and slot.on_resume and goal.additions == "some" and not goal.as_uploaded:
+            texts = texts[:len(slot.current) + MAX_ADDED]
         if slot.section in ("education", "achievements"):
             if values:
                 setattr(result, slot.section, values[:8 if slot.section == "education" else 12])
@@ -430,36 +454,39 @@ def apply_plan(resume: Resume, catalog: Catalog, goal: EditGoal, plan: EditPlan,
     order = plan.order if len(set(plan.order)) > 1 else []  # one id is not a sequence
     unchanged = all(slot.on_resume and slot.section in NARRATIVE and value.bullets == slot.data.bullets
                     for slot_id, value in built.items() for slot in [catalog.slots[slot_id]])
-    if not order and unchanged and not dropped and len(built) > 1:
+    if not order and unchanged and len(built) > 1:
         # Every line was kept, so the only thing the plan says is the sequence of entries.
         order = list(built)
     rank = {entry: index for index, entry in enumerate(dict.fromkeys(order))}
     for section, limit in (("experience", 12), ("projects", 12), ("skills", 10)):
-        slots = [slot for slot in catalog.slots.values() if slot.section == section and slot.id not in dropped
+        slots = [slot for slot in catalog.slots.values() if slot.section == section
                  and (slot.on_resume or slot.id in built)]
         if section != "experience" and any(slot.id in rank for slot in slots):  # jobs stay in date order
             slots.sort(key=lambda slot: rank.get(slot.id, len(rank)))
         setattr(result, section, [built.get(slot.id, slot.data) for slot in slots][:limit])
     result = Resume.model_validate(result.model_dump())
 
-    for slot_id, value in built.items():
-        slot = catalog.slots[slot_id]
-        if slot.section in NARRATIVE:
-            before = list(slot.data.bullets) if slot.on_resume else []
-            after = value.bullets
-            if not slot.on_resume:
-                summary.append(f"added {slot.name} with {len(after)} bullet{'s' if len(after) != 1 else ''}")
-            elif after != before:
-                summary.append(f"{slot.name}: {len(before)} → {len(after)} bullets" if len(after) != len(before)
-                               else f"{slot.name}: updated the bullets")
-        elif slot.section == "skills":
-            if value.items != slot.data.items:
-                summary.append(f"updated {slot.name} skills")
-        elif value != getattr(resume, slot.section):
-            summary.append(f"updated {slot.section}")
-    if not summary and result.model_dump() != resume.model_dump():
+    return EditResult(result, describe_changes(resume, result), goal, plan, reverted, *_layout_of(goal))
+
+
+def describe_changes(before: Resume, after: Resume) -> list[str]:
+    """What actually differs, for the reply: read from the two versions, never from the model."""
+    summary = []
+    for section, (_, anchor) in NARRATIVE.items():
+        old = {getattr(item, anchor): item.bullets for item in getattr(before, section)}
+        for item in getattr(after, section):
+            name, count = getattr(item, anchor), len(item.bullets)
+            if name not in old:
+                summary.append(f"added {name} with {count} bullet{'s' if count != 1 else ''}")
+            elif item.bullets != old[name]:
+                summary.append(f"{name}: {len(old[name])} → {count} bullets" if count != len(old[name])
+                               else f"{name}: updated the bullets")
+    listed = {group.label: group.items for group in before.skills}
+    summary += [f"updated {group.label} skills" for group in after.skills if group.items != listed.get(group.label)]
+    summary += [f"updated {name}" for name in ("education", "achievements") if getattr(before, name) != getattr(after, name)]
+    if not summary and before.model_dump(exclude={"layout"}) != after.model_dump(exclude={"layout"}):
         summary.append("reordered entries")
-    return EditResult(result, summary, goal, plan, reverted, *_layout_of(goal))
+    return summary
 
 
 def _layout_of(goal: EditGoal) -> tuple[str, bool]:
@@ -467,46 +494,29 @@ def _layout_of(goal: EditGoal) -> tuple[str, bool]:
     return ("unchanged", False) if goal.about == "content" else (goal.text_size, goal.fill_page)
 
 
-async def understand_edit(llm: LLMPort, catalog: Catalog, request: str, page: dict,
-                          history: list[LLMMessage]) -> EditGoal:
-    schema = EditGoal.model_json_schema()
-    schema["properties"]["entries"]["items"]["enum"] = list(catalog.slots) or ["none"]
-    schema["required"] = list(schema["properties"])
-
-    named = {slot.id: slot.name for slot in catalog.slots.values() if slot.section in NARRATIVE and mentioned(slot.name, request)}
-
-    def check(goal: EditGoal) -> None:
-        if goal.about != "layout" and named and not set(goal.entries) & set(named):
-            raise ValueError(f"the request names {', '.join(f'{name} ({key})' for key, name in named.items())}, "
-                             "but entries does not include it")
-        if unknown := set(goal.entries) - set(catalog.slots):
-            raise ValueError(f"unknown entries {sorted(unknown)[:6]}; use only ids from the input")
-        if goal.about != "layout" and not goal.entries:
-            raise ValueError("a content change needs the entries it changes")
-
-    goal = await structured_call(llm, system=prompts.EDIT_GOAL_SYSTEM, model=EditGoal, max_tokens=500, schema=schema,
-                                 payload=goal_payload(catalog, request, page, history), check=check)
-    if allowed := named_slots(catalog, request):
-        goal.entries = [key for key in goal.entries if key in allowed] or goal.entries
-    return goal
-
-
 async def plan_edit(llm: LLMPort, resume: Resume, inventory: TailoringInventory, evidence: list[Evidence],
-                    request: str, jd: str, page: dict, history: list[LLMMessage]) -> EditResult:
+                    request: str, jd: str, goal: EditGoal) -> EditResult:
+    """Carry out a change the assistant decided on (services/assistant.py)."""
     catalog = build_catalog(resume, inventory, evidence)
-    goal = await understand_edit(llm, catalog, request, page, history)
+    goal = goal.model_copy(deep=True)
+    # Reading free-form notes may have revealed an entry the assistant could not list yet.
+    goal.entries += [slot.id for slot in catalog.slots.values() if not slot.on_resume and goal.about != "layout"
+                     and slot.id not in goal.entries and mentioned(slot.name, request)]
     if goal.about == "layout":
         log.info("resume_edit about=layout size=%s fill=%s", goal.text_size, goal.fill_page)
         return EditResult(resume.model_copy(deep=True), [], goal, EditPlan(), 0, *_layout_of(goal))
+    if goal.as_uploaded:
+        # The assistant decided they want their own original lines: those are copied exactly, not
+        # regenerated. Entries the upload doesn't have stay as they are.
+        plan = EditPlan(changes=[EntryEdit(entry=slot.id, lines=[EditLine(id=key) for key in original_lines(slot)])
+                                 for slot in (catalog.slots.get(key) for key in dict.fromkeys(goal.entries))
+                                 if slot and slot.original])
+        result = apply_plan(resume, catalog, goal, plan)
+        log.info("resume_edit as_uploaded entries=%s changes=%s", goal.entries, result.summary)
+        return result
     payload = edit_payload(catalog, goal, request, jd, getattr(llm, "input_char_budget", None))
     ids = _visible_ids(payload)
     entries = [slot["entry"] for slot in payload["entries"]]
-    schema = EditPlan.model_json_schema()
-    schema["$defs"]["EditLine"]["properties"]["id"]["enum"] = ids or ["none"]
-    schema["$defs"]["EntryEdit"]["properties"]["entry"]["enum"] = entries or ["none"]
-    schema["properties"]["order"]["items"]["enum"] = entries or ["none"]
-    schema["required"] = ["changes", "order"]
-    schema["$defs"]["EntryEdit"]["required"] = ["entry", "keep", "lines"]
 
     def check(plan: EditPlan) -> None:
         unknown = {change.entry for change in plan.changes} - set(entries)
@@ -515,19 +525,26 @@ async def plan_edit(llm: LLMPort, resume: Resume, inventory: TailoringInventory,
             raise ValueError(f"unknown ids {sorted(unknown)[:6]}; use only ids from the input")
 
     plan = await structured_call(llm, system=prompts.EDIT_SYSTEM, payload=payload, model=EditPlan,
-                                 max_tokens=MAX_EDIT_TOKENS, schema=schema, check=check)
-    result = apply_plan(resume, catalog, goal, plan, request)
+                                 max_tokens=MAX_EDIT_TOKENS, schema=plan_schema(entries, ids), check=check)
+    result = apply_plan(resume, catalog, goal, plan)
     log.info("resume_edit about=%s entries=%s as_uploaded=%s changes=%s reverted=%d context_chars=%d", goal.about,
              goal.entries, goal.as_uploaded, result.summary, result.reverted, len(json.dumps(payload, ensure_ascii=False)))
     return result
 
 
-def names_a_part(resume: dict, request: str) -> bool:
-    """Does the request point at one entry or section (rather than the whole resume)?"""
-    if named_sections(request) - {"experience"} or any(_alike("experience", word) for word in tokens(request)):
-        return True
-    return any(mentioned(entry.get(anchor, ""), request) for section, (_, anchor) in NARRATIVE.items()
-               for entry in resume.get(section, []))
+def without_last_addition(before: Resume, after: Resume) -> Resume | None:
+    """One added bullet fewer, taken from the entry that grew most; None when nothing was added.
+    Used to keep "more content" on the page it was on."""
+    old = {(section, getattr(item, anchor)): len(item.bullets) for section, (_, anchor) in NARRATIVE.items()
+           for item in getattr(before, section)}
+    result = after.model_copy(deep=True)
+    grown = [(len(item.bullets) - old.get((section, getattr(item, anchor)), 1), item)
+             for section, (_, anchor) in NARRATIVE.items() for item in getattr(result, section)]
+    extra, item = max(grown, key=lambda row: row[0], default=(0, None))
+    if extra <= 0 or item is None or len(item.bullets) < 2:
+        return None
+    item.bullets.pop()
+    return result
 
 
 def nothing_changed_reply(resume: Resume, inventory: TailoringInventory, request: str, goal: EditGoal, reverted: int = 0) -> str:
@@ -535,6 +552,9 @@ def nothing_changed_reply(resume: Resume, inventory: TailoringInventory, request
     if reverted:
         return ("I didn't change anything: the new wording would have added details that aren't in your files. "
                 "I only use what your files say, so upload notes with those details if they are true.")
+    if goal.additions == "none" and not goal.as_uploaded:
+        return ("I didn't change anything: I couldn't work out a safe edit from that. Tell me which line or entry you mean, "
+                "for example by quoting a few of its words.")
     if goal.as_uploaded:
         return "That part already shows the content of the resume you uploaded, so nothing was changed."
     documented = {normalized(entry.name): len(entry.bullets) for entry in inventory.entries}
@@ -579,20 +599,19 @@ async def apply_layout(resume: Resume, text_size: str, fill_page: bool, measure:
     now = resume.layout
     if text_size == "smaller" and not fill_page:
         if now.spacing or now.scale > 100:
-            return _with(resume, Layout(scale=max(100, now.scale - 6)))
-        return _with(resume, Layout(compact=True))
+            return _with(resume, Layout(compact=now.compact, tall=now.tall, scale=max(100, now.scale - 6)))
+        return _with(resume, Layout(compact=True, tall=now.tall))
     if fill_page:
-        sizes = [Layout(compact=True), *(Layout(scale=value) for value in range(100, 121, 2))]
+        sizes = [Layout(compact=True, tall=True), *(Layout(tall=True, scale=value) for value in range(100, 121, 2))]
         best = await _largest(resume, sizes, measure, limit)
         if best is None:
             return resume
-        if not best.compact:
-            loose = [best.model_copy(update={"spacing": value}) for value in range(1, 9)]
-            best = await _largest(resume, loose, measure, limit) or best
+        loose = [best.model_copy(update={"spacing": value}) for value in range(1, 9)]
+        best = await _largest(resume, loose, measure, limit) or best
         return _with(resume, best)
     if text_size == "larger":
-        steps = [Layout(scale=100)] if now.compact else []
-        steps += [Layout(scale=value) for value in range(now.scale + 2, min(now.scale + 6, 120) + 1, 2)]
+        steps = [Layout(tall=True)] if now.compact else []
+        steps += [Layout(tall=True, scale=value) for value in range(now.scale + 2, min(now.scale + 6, 120) + 1, 2)]
         best = await _largest(resume, steps, measure, limit)
         return _with(resume, best) if best else resume
     return resume
@@ -616,7 +635,6 @@ def page_fill(pdf: bytes | None) -> float | None:
 
         page.extract_text(visitor_text=collect)
         top, bottom = float(page.mediabox.top), float(page.mediabox.bottom)
-        margin = 36  # the usable area ends about half an inch above the edge
-        return min(1.0, (top - min(heights)) / (top - bottom - margin)) if heights else None
+        return min(1.0, (top - min(heights)) / (top - bottom - BOTTOM_MARGIN_PT)) if heights else None
     except Exception:  # noqa: BLE001 - a layout hint must never break an edit
         return None

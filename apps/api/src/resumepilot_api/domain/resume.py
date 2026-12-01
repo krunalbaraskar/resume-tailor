@@ -63,6 +63,7 @@ class Layout(ResumeModel):
     """How the document is typeset. Never content: changing it cannot add or drop a fact."""
     compact: bool = False  # 10pt body, used when a page limit needs it
     scale: int = Field(default=100, ge=100, le=120)  # text size in percent of the template's
+    tall: bool = False  # text runs down to a small bottom margin instead of the template's
     spacing: int = Field(default=0, ge=0, le=8)  # extra points between sections and bullets
 
 

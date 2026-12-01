@@ -281,7 +281,7 @@ def heading_tech(tech: list[str], wanted: set[str], budget: int) -> list[str]:
     ordered = sorted(tech, key=lambda t: t.casefold() not in wanted)
     shown, used = [], 0
     for item in ordered:
-        if shown and used + len(item) > budget:  # the last item has no separator after it
+        if used + len(item) > budget:  # the last item has no separator after it
             break
         shown.append(item)
         used += len(item) + 2
@@ -302,15 +302,18 @@ def _achievement(a: Achievement, legacy: bool = False) -> str:
     return rf"    \item {title}{date}"
 
 
-def _stack_room(name: str, layout: Layout) -> int:
-    return HEADING_TECH_CHARS - len(name) * layout.scale // 100
+def _stack_room(name: str, year: str, layout: Layout) -> int:
+    """Characters left for the stack on a row it shares with the project's name and its date."""
+    return HEADING_TECH_CHARS - (len(name) + len(year)) * layout.scale // 100
 
 
 def keeps_stacks(resume: Resume, layout: Layout) -> bool:
     """Would this text size still show every technology the normal size shows?"""
     wanted = {t.strip().casefold() for t in resume.emphasis}
-    return all(heading_tech(p.tech, wanted, _stack_room(p.name, layout))
-               == heading_tech(p.tech, wanted, _stack_room(p.name, Layout())) for p in resume.projects)
+    return all(heading_tech(p.tech, wanted, _stack_room(p.name, p.year, layout))
+               == heading_tech(p.tech, wanted, _stack_room(p.name, p.year, Layout()))
+               and _stack_room(p.name, p.year, layout) >= min(0, _stack_room(p.name, p.year, Layout()))
+               for p in resume.projects)
 
 
 def render_body(resume: Resume, *, legacy_achievements: bool = False) -> str:
@@ -344,7 +347,7 @@ def render_body(resume: Resume, *, legacy_achievements: bool = False) -> str:
             name = rf"\textbf{{{esc(p.name)}}}"
             if safe_url(p.url):
                 name = rf"\textbf{{\underline{{\href{{{safe_url(p.url)}}}{{{esc(p.name)}}}}}}}"
-            shown_tech = heading_tech(p.tech, wanted, _stack_room(p.name, resume.layout))
+            shown_tech = heading_tech(p.tech, wanted, _stack_room(p.name, p.year, resume.layout))
             tech = f" $|$ \\emph{{{esc(', '.join(shown_tech))}}}" if shown_tech else ""
             out += [r"    \resumeProjectHeading", f"        {{{name}{tech}}}{{{esc(p.year)}}}",
                     *_bullets(p.bullets, pattern, wanted)]
@@ -373,6 +376,9 @@ LAYOUT_START, LAYOUT_END = "% resume-tailor layout start", "% resume-tailor layo
 _LAYOUT_BLOCK = re.compile(rf"^{LAYOUT_START}$.*?^{LAYOUT_END}$", re.MULTILINE | re.DOTALL)
 
 
+BOTTOM_MARGIN_PT = 29  # 0.4 inch
+
+
 def without_layout(tex: str) -> str:
     return _LAYOUT_BLOCK.sub("", tex)
 
@@ -392,6 +398,12 @@ def _enlarge(layout: Layout, preamble: str) -> str:
         # larger text never pushes a technology off the resume.
         lines += [r"\let\RTemph\emph",
                   rf"\renewcommand{{\emph}}[1]{{{{\fontsize{{{base[0]:.2f}}}{{{base[0] * 1.2:.2f}}}\selectfont\RTemph{{#1}}}}}}"]
+    if layout.tall:
+        # Templates often reserve far more space at the bottom than at the top, which reads as an
+        # empty gap on a "full" page. Measured from the template's own geometry, never shrunk.
+        lines += [r"\newdimen\RTheight",
+                  rf"\RTheight=\dimexpr\paperheight-1in-\voffset-\topmargin-\headheight-\headsep-{BOTTOM_MARGIN_PT}pt\relax",
+                  r"\ifdim\RTheight>\textheight\setlength{\textheight}{\RTheight}\fi"]
     if layout.spacing:
         lines += [r"\let\RTsection\section",
                   rf"\renewcommand{{\section}}[1]{{\par\vspace{{{layout.spacing}pt}}\RTsection{{#1}}}}",
@@ -407,8 +419,7 @@ def render_tex(resume: Resume, base_tex: str | None = None, *, compact: bool = F
         preamble = re.sub(r"(\\documentclass\[[^\]]*)\b(?:11|12)pt\b", r"\g<1>10pt", preamble)
         preamble = preamble.replace("itemsep=1pt", "itemsep=0pt")
         preamble += "\n" + r"\renewcommand{\small}{\fontsize{10}{10.5}\selectfont}" + "\n"
-    else:
-        preamble += _enlarge(resume.layout, preamble)
+    preamble += _enlarge(resume.layout, preamble)
     return (
         preamble
         + "\n\\begin{document}\n\n"

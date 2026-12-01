@@ -25,8 +25,8 @@ class Model:
         self.streamed = False  # "the answer model was called"
 
     async def complete(self, **kwargs):
-        from resumepilot_api.agent.prompts import ANSWER_SYSTEM, CLASSIFIER_SYSTEM
-        if self.classifier == "ON_TOPIC" and kwargs["system"] == CLASSIFIER_SYSTEM:
+        from resumepilot_api.agent.prompts import ANSWER_SYSTEM, ASSISTANT_SYSTEM
+        if self.classifier == "ON_TOPIC" and kwargs["system"] == ASSISTANT_SYSTEM:
             from resumepilot_api.adapters.fake_llm import fake_intent
             return fake_intent(kwargs["messages"][-1]["content"])
         if kwargs["system"] == ANSWER_SYSTEM:
@@ -76,7 +76,7 @@ def test_validated_tokens_are_emitted_only_after_verify(client, make_user, monke
     assert "FastAPI" in text_of(events) and events[-1][1]["task_type"] == "qa"
 
 
-def test_classifier_cannot_fail_open_into_retrieval(client, make_user, monkeypatch):
+def test_an_unusable_decision_does_not_run_any_action(client, make_user, monkeypatch):
     model = Model(["unrelated answer"], classifier="uncertain")
     monkeypatch.setattr(chat_router, "get_llm", lambda: model)
     user = make_user()
@@ -91,8 +91,8 @@ def test_invented_employment_and_jd_tools_cannot_reach_the_saved_resume(client, 
     class Inventive:
         async def complete(self, **kwargs):
             from resumepilot_api.adapters.fake_llm import fake_intent
-            from resumepilot_api.agent.prompts import CLASSIFIER_SYSTEM
-            if kwargs["system"] == CLASSIFIER_SYSTEM:
+            from resumepilot_api.agent.prompts import ASSISTANT_SYSTEM
+            if kwargs["system"] == ASSISTANT_SYSTEM:
                 return fake_intent(kwargs["messages"][-1]["content"])
             return json.dumps({
                 "experience": [{"company": "Google", "title": "Engineer", "dates": "2024"}],

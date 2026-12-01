@@ -10,7 +10,7 @@ from test_resume_revisions import Interpreter, TexCompiler, seed
 from test_tailor_and_outputs import output_event
 
 from resumepilot_api.adapters.orm import Output
-from resumepilot_api.agent.prompts import CLASSIFIER_SYSTEM
+from resumepilot_api.agent.prompts import ASSISTANT_SYSTEM
 from resumepilot_api.core.config import settings
 from resumepilot_api.http.routers import chat as chat_router
 from resumepilot_api.ports.llm import LLMQuotaError
@@ -104,7 +104,7 @@ def test_restore_uses_uploaded_pdf_when_no_complete_saved_resume_exists(client, 
     assert_original_content(resume)
     assert pdf == original_pdf  # restoration must not regenerate or lose original content
     assert "2,000" in tex
-    assert llm.calls[0]["session"]["uploaded_resume_available"] is True
+    assert llm.calls[0]["uploaded_resume"]
     versions = client.get("/outputs", params={"session_id": sid}, headers=user.headers).json()
     assert len(versions) == 2 and versions[0]["usable"] is True and versions[1]["usable"] is False
 
@@ -113,8 +113,9 @@ def test_restore_uses_uploaded_pdf_when_no_complete_saved_resume_exists(client, 
 def test_invalid_fresh_role_selection_does_not_publish_the_original_as_a_successful_tailored_resume(client, make_user, monkeypatch, invented_facts):
     class SparseBuilder:
         async def complete(self, **kwargs):
-            if kwargs["system"] == CLASSIFIER_SYSTEM:
-                return json.dumps({"allowed": True, "task": "tailor", "edit": "rebuild"})
+            if kwargs["system"] == ASSISTANT_SYSTEM:
+                from resumepilot_api.adapters.fake_llm import decision_reply
+                return decision_reply(task="tailor", edit="rebuild")
             result = {"skills": [{"label": "Languages", "items": ["Python", "Kubernetes"]}]}
             if invented_facts:
                 result["experience"] = [{"company": "Google", "title": "CTO", "bullets": ["Saved $5M."]}]
@@ -160,7 +161,7 @@ def test_an_upload_from_another_session_does_not_satisfy_restore(client, make_us
     sid = seed(client, user, {"skills": [{"label": "Languages", "items": ["Python"]}]})
     events = chat(client, user, sid, "restore resume")
     assert not any(event == "output" for event, _ in events)
-    assert llm.calls[0]["session"]["uploaded_resume_available"] is False
+    assert llm.calls[0]["uploaded_resume"] is None
 
 
 def test_an_explicit_missing_saved_version_does_not_silently_restore_upload(client, make_user, monkeypatch):

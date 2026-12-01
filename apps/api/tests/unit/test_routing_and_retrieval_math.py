@@ -24,11 +24,13 @@ def test_relevance_needs_a_close_match_or_a_shared_word_in_a_short_question():
 def test_every_model_prompt_carries_the_same_scope_policy():
     from resumepilot_api.agent import prompts
 
-    for name in ("CLASSIFIER_SYSTEM", "ANSWER_SYSTEM", "GAP_REQUIREMENTS_SYSTEM", "GAP_ASSESS_SYSTEM",
+    for name in ("ANSWER_SYSTEM", "GAP_REQUIREMENTS_SYSTEM", "GAP_ASSESS_SYSTEM",
                  "ROLE_REQUIREMENTS_SYSTEM", "ROLE_RANK_SYSTEM", "ROLE_SKILLS_SYSTEM", "REWRITE_SYSTEM",
                  "EXTRACT_SYSTEM"):
         system = getattr(prompts, name)
         assert system.startswith(prompts.SCOPE_POLICY), name
+    # The assistant decides scope itself, in its own words for a small model's window.
+    assert "something_else" in prompts.ASSISTANT_SYSTEM and "decline" in prompts.ASSISTANT_SYSTEM
     policy = prompts.SCOPE_POLICY
     assert "code" in policy and "General knowledge" in policy and "never the candidate's experience" in policy
 

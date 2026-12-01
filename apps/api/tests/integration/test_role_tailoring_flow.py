@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from test_chat import parse_sse
 from test_tailor_and_outputs import output_event
 
+from resumepilot_api.adapters.fake_llm import decision_reply
 from resumepilot_api.adapters.orm import Output, ResumeSession, UploadedFile
 from resumepilot_api.agent import prompts
 from resumepilot_api.core.config import settings
@@ -113,9 +114,9 @@ class EditorialModel:
         raw = messages[-1]["content"]
         payload = raw if system == EXTRACTION_SYSTEM else json.loads(raw)
         self.calls.append((system, payload))
-        if system == prompts.CLASSIFIER_SYSTEM:
-            return json.dumps({"allowed": True, "task": "tailor", "edit": self.action,
-                               "target_pages": 1 if self.action in {"rebuild", "fit"} else None})
+        if system == prompts.ASSISTANT_SYSTEM:
+            return decision_reply(task="tailor", edit=self.action,
+                                  target_pages=1 if self.action in {"rebuild", "fit"} else None)
         if system == EXTRACTION_SYSTEM:
             return json.dumps({"targets": [{"section": "projects", "reference": "Vision Pipeline", "selector": "name"}]})
         if system == prompts.EXTRACT_SYSTEM:  # free-form notes: nothing claimable in these fixtures

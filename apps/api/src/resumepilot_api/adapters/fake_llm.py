@@ -16,7 +16,7 @@ class FakeLLM:
     """Deterministic stand-in for tests and for running without an API key.
 
     It speaks every structured contract the app uses, with simple rules instead of judgement:
-    - guard: keyword-based intent (see fake_intent) so tests can drive each graph path.
+    - assistant: keyword-based decision (see fake_intent) so tests can drive each graph path.
     - answers: copies the first line of the source that shares most words with the question,
       cited, so tests can check *which* of the user's chunks reached the prompt.
     - gap analysis / ranking / skills: word overlap and "first N" choices.
@@ -38,7 +38,7 @@ class FakeLLM:
 
         if system == EXTRACTION_SYSTEM:
             return json.dumps({"targets": [{"section": "projects", "reference": content}]})
-        if system == prompts.CLASSIFIER_SYSTEM:
+        if system == prompts.ASSISTANT_SYSTEM:
             return fake_intent(content)
         payload = json.loads(content) if content.lstrip().startswith("{") else {}
         if system == prompts.ANSWER_SYSTEM:
@@ -137,5 +137,16 @@ def fake_intent(prompt: str) -> str:
         task, edit = "tailor", "remove"
     if low == "make it shorter":
         task, edit, pages = "tailor", "fit", 1
-    return json.dumps({"allowed": not off, "task": task, "edit": edit, "target_pages": pages,
-                       "clarification": None})
+    return decision_reply(allowed=not off, task=task, edit=edit, target_pages=pages)
+
+
+def decision_reply(*, allowed: bool = True, task: str = "qa", edit: str = "none", target_pages: int | None = None,
+                   restore_version: int | None = None, restore_source: str = "saved", **fields) -> str:
+    """The assistant's JSON for a decision described in the app's own terms (for test doubles)."""
+    action = ("decline" if not allowed else "answer" if task != "tailor" else
+              {"rebuild": "build_resume", "restore": "restore_resume"}.get(edit, "change_resume"))
+    return json.dumps({
+        "understanding": "", "output": "something_else" if not allowed else "resume" if task == "tailor" else "information",
+        "action": action, "change": {"fit": "length", "remove": "remove"}.get(edit, "content" if edit == "rewrite" else "none"),
+        "topic": {"gap": "skills_gap", "prep": "interview", "qa": "question"}.get(task, "none"),
+        "target_pages": target_pages, "restore_version": restore_version, "restore_from": restore_source, **fields})

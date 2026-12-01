@@ -1,0 +1,205 @@
+"""The assistant: every message reaches one model call that sees the whole situation and decides.
+
+There is no gatekeeper in front of it. A separate "is this allowed?" call used to judge messages
+without seeing the resume, the page or the files; it refused "increase the font size" and sent
+"fill the resume gap" to a skills analysis, and nothing downstream could correct it. Now the
+model reads the resume on screen, the state of its page, what the files still hold, passages
+retrieved for this message, the job and the recent messages, and chooses what to do, including
+to decline. Scope lives in its system prompt.
+
+Safety does not depend on this decision being right. Every action it can choose only produces
+output that code verifies: resume lines traced to the candidate's files (resume_editor.py),
+answers checked against their citations (grounded_answer.py), and layouts measured on the PDF.
+"""
+
+import logging
+import re
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from resumepilot_api.agent import prompts
+from resumepilot_api.ports.llm import LLMPort
+from resumepilot_api.services.claims import unsupported_entities, unsupported_numbers
+from resumepilot_api.services.grounding import safe_source
+from resumepilot_api.services.intent import EditGoal, RequestIntent
+from resumepilot_api.services.resume_editor import (
+    NARRATIVE,
+    Catalog,
+    mentioned,
+    named_slots,
+)
+from resumepilot_api.services.structured import payload_size, structured_call
+from resumepilot_api.services.tailoring import parse_target_pages
+
+log = logging.getLogger(__name__)
+MAX_MESSAGE_CHARS = 4000
+CLOUD_CONTEXT_CHARS = 60_000
+
+
+class Decision(BaseModel):
+    """Filled in this order, so the model works out the meaning before it commits to an action."""
+    model_config = ConfigDict(extra="ignore")
+
+    understanding: str = ""
+    output: Literal["resume", "information", "something_else"]
+    action: Literal["change_resume", "build_resume", "restore_resume", "answer", "ask", "decline"]
+    change: Literal["none", "layout", "content", "both", "length", "remove"] = "none"
+    text_size: Literal["unchanged", "larger", "smaller"] = "unchanged"
+    fill_page: bool = False
+    as_uploaded: bool = False
+    additions: Literal["none", "some", "all"] = "none"
+    new_claim: bool = False
+    entries: list[str] = Field(default_factory=list, max_length=40)
+    target_pages: int | None = Field(default=None, ge=1, le=3)
+    restore_version: int | None = Field(default=None, ge=1)
+    restore_from: Literal["saved", "upload"] = "saved"
+    topic: Literal["none", "question", "skills_gap", "interview"] = "none"
+    reply: str = ""
+
+
+def situation(
+    catalog: Catalog, *, request: str, jd: str, page: dict | None, versions: list[int], uploaded: str | None,
+    recent: list[str], excerpt: str = "", budget: int | None = None,
+) -> dict:
+    """What a person helping with this resume would have in front of them, request last.
+
+    The resume comes first in line for space; passages and the job text take what is left.
+    """
+    room = (budget or CLOUD_CONTEXT_CHARS) - len(prompts.ASSISTANT_SYSTEM) - 1200
+    small = room < 25_000
+    resume = []
+    for slot in catalog.slots.values():
+        extra = len(slot.documented)
+        row = {"id": slot.id, "section": slot.section, "name": slot.name}
+        if slot.on_resume:
+            row["shows"] = [catalog.lines[key].text[:90 if small else 300] for key in slot.current]
+            if extra:
+                row["more_lines_in_files"] = extra
+        else:
+            row["not_on_resume_yet"] = True
+            row["lines_in_files"] = extra
+        resume.append(row)
+    result: dict = {
+        "resume": resume, "page": page, "saved_versions": versions[:10], "uploaded_resume": uploaded,
+        # Enough to know which job it is: the full text is read by the step that needs it, and a
+        # long one here makes a small model see every message as being about the job.
+        "job": " ".join(safe_source(jd).split())[:250],
+    }
+    if excerpt and not any(slot.on_resume for slot in catalog.slots.values()):
+        result["files_excerpt"] = safe_source(excerpt)[:1500]
+    used = payload_size("", result)
+    passages = []
+    for line in catalog.lines.values():
+        if line.passage and used + 420 < room and len(passages) < (3 if small else 8):
+            passages.append({"file": line.where, "text": line.passage[:350]})
+            used += 420
+    if passages:
+        result["passages"] = passages
+    if recent:
+        result["recent_messages"] = [text[:200] for text in recent[-3:]]
+    result["request"] = request
+    return result
+
+
+def _about(decision: Decision, named: set[str], request: str) -> str:
+    """layout | content | both | length | remove: the change its own answers add up to.
+
+    Text size and fill_page are concrete answers; the label is a summary a small model gets wrong.
+    A request that sets them and points at no part of the resume is about the page.
+    """
+    layout = decision.fill_page or decision.text_size != "unchanged"
+    if decision.change == "length" and (not layout or parse_target_pages(request)):
+        return "length"  # "make it one page" states a length; "fill the page" does not
+    if decision.change == "layout" or (layout and not named and (decision.change != "both" or not decision.entries)):
+        return "layout"
+    if decision.change in ("both", "remove"):
+        return decision.change
+    return "content"
+
+
+async def decide(llm: LLMPort, catalog: Catalog, payload: dict) -> Decision:
+    request = payload["request"]
+    on_resume = [slot.id for slot in catalog.slots.values() if slot.on_resume]
+    schema = Decision.model_json_schema()
+    schema["properties"]["entries"]["items"]["enum"] = list(catalog.slots) or ["none"]
+    for name, limit in (("understanding", 300), ("reply", 250)):  # guides the model; a longer text isn't an error
+        schema["properties"][name]["maxLength"] = limit
+    schema["required"] = list(schema["properties"])  # an optional field is skipped by a small model
+    named = {slot.id: slot.name for slot in catalog.slots.values()
+             if slot.section in NARRATIVE and mentioned(slot.name, request)}
+    pointed = named_slots(catalog, request)
+
+    def check(decision: Decision) -> None:
+        if decision.action != "change_resume" or _about(decision, pointed, request) not in ("content", "both"):
+            return
+        if unknown := set(decision.entries) - set(catalog.slots):
+            raise ValueError(f"unknown entries {sorted(unknown)[:6]}; use only ids from the resume list")
+        if named and not set(decision.entries) & set(named):
+            raise ValueError(f"the request names {', '.join(f'{name} ({key})' for key, name in named.items())}, "
+                             "but entries does not include it")
+        if not decision.entries and on_resume and not decision.new_claim:
+            raise ValueError("a content change needs the ids of the entries it changes")
+
+    decision = await structured_call(llm, system=prompts.ASSISTANT_SYSTEM, payload=payload, model=Decision,
+                                     max_tokens=600, schema=schema, check=check)
+    log.info("assistant action=%s change=%s topic=%s entries=%s", decision.action, decision.change, decision.topic,
+             decision.entries)
+    return decision
+
+
+def to_intent(decision: Decision, catalog: Catalog, request: str) -> RequestIntent | None:
+    """The chosen action as the app's own instruction; None when nothing is to be done (ask/decline)."""
+    if decision.action in ("ask", "decline") or decision.output == "something_else":
+        return None
+    if (decision.new_claim and decision.action == "change_resume"
+            and not any(mentioned(slot.name, request) for slot in catalog.slots.values())):
+        return None  # it dictates a fact about something the files don't have
+    # "answer" with a resume as the output contradicts itself; the output is the concrete part.
+    if decision.action == "answer" and not (decision.output == "resume" and decision.entries):
+        return RequestIntent(task={"skills_gap": "gap", "interview": "prep"}.get(decision.topic, "qa"))
+    if decision.action == "build_resume":
+        return RequestIntent(task="tailor", edit="rebuild", target_pages=decision.target_pages)
+    named = named_slots(catalog, request)
+    version_stated = decision.restore_version is not None and str(decision.restore_version) in request
+    if decision.action == "restore_resume" and (version_stated or not named):
+        return RequestIntent(task="tailor", edit="restore", restore_version=decision.restore_version,
+                             restore_source=decision.restore_from)
+    if decision.action == "restore_resume":
+        # They named one part, so restoring everything would throw away the other parts.
+        return RequestIntent(task="tailor", edit="rewrite", goal=EditGoal(
+            understanding=decision.understanding[:600], about="content", as_uploaded=True, entries=sorted(named)))
+    about = _about(decision, named, request)
+    if about == "length":
+        return RequestIntent(task="tailor", edit="fit", target_pages=decision.target_pages or 1)
+    if about == "remove":
+        return RequestIntent(task="tailor", edit="remove", target_pages=decision.target_pages)
+    # An edit may touch only the parts the user's own words point at, when they point at any.
+    entries = [key for key in decision.entries if key in named] if named else decision.entries
+    return RequestIntent(task="tailor", edit="rewrite", target_pages=decision.target_pages, goal=EditGoal(
+        understanding=decision.understanding[:600], about=about, text_size=decision.text_size, fill_page=decision.fill_page,
+        as_uploaded=decision.as_uploaded, additions=decision.additions,
+        claim=decision.new_claim, entries=(entries or decision.entries) if about != "layout" else []))
+
+
+_CODE = re.compile(r"```|\bdef \w+\(|\bfunction\b|=>|[{};]|</?\w+>")
+
+
+def refusal(decision: Decision) -> str:
+    """Why it won't: fixed wording, so a refusal can never carry the thing being refused."""
+    claim = decision.new_claim and decision.output != "something_else"
+    return prompts.REFUSAL_NEW_CLAIM if claim else prompts.REFUSAL_OFF_TOPIC
+
+
+def question_back(decision: Decision, payload: dict, fallback: str) -> str:
+    """The assistant's clarifying question, unless it smuggles in content.
+
+    This is the only free text it can send, so it stays short and may only mention names and
+    numbers that are in the request or on screen.
+    """
+    reply = " ".join(decision.reply.split())
+    seen = str(payload) + " Resume Tailor JD PDF AI"
+    if (not reply or len(reply) > 300 or _CODE.search(reply)
+            or unsupported_numbers(reply, seen) or unsupported_entities(reply, seen)):
+        return fallback
+    return reply

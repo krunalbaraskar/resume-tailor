@@ -1,11 +1,12 @@
 """The chat turn as a LangGraph graph.
 
-    START -> guard -> route -> tailor ------------------------> END
-                 \\        \\-> retrieve -> generate ----------> END
-                  \\-------\\-----------\\-----------> canned --> END
+    START -> assistant -> route -> tailor --------------------> END
+                 \\            \\-> retrieve -> generate ------> END
+                  \\-----------\\-----------\\-------> canned --> END
 
-- guard:    is this about the resume / job at all?
-- route:    which task (tailor | gap | prep | qa)? Also loads the session and checks the JD.
+- assistant: reads the message with the resume, page, files and job in view and decides what to do,
+             including to decline or ask (services/assistant.py). There is no gatekeeper before it.
+- route:    loads the session and checks the JD for the chosen task.
 - retrieve: pull evidence from the user's own files (gap / prep / qa).
 - generate: stream the answer.
 - tailor:   build the resume JSON -> LaTeX -> PDF.
@@ -16,6 +17,7 @@ graph's custom stream, which `stream_chat` hands to the HTTP layer as it arrives
 objects (user, session, model, embedder, compiler) travel in the run config, not in state.
 """
 
+import asyncio
 import logging
 import uuid
 from collections.abc import AsyncIterator
@@ -28,10 +30,11 @@ from langgraph.config import get_stream_writer
 from langgraph.graph import END, START, StateGraph
 from sqlalchemy import select
 
-from resumepilot_api.adapters.orm import Chunk, Output, ResumeSession, UploadedFile
+from resumepilot_api.adapters.orm import Message, Output, ResumeSession, UploadedFile
 from resumepilot_api.agent import prompts
 from resumepilot_api.core.db import SessionLocal
 from resumepilot_api.domain.entities import Evidence
+from resumepilot_api.domain.resume import Resume
 from resumepilot_api.domain.saved_resume import SavedResumeError, output_resume
 from resumepilot_api.ports.compiler import CompilerPort
 from resumepilot_api.ports.embedder import EmbedderPort
@@ -50,20 +53,33 @@ from resumepilot_api.services.answering import (
     save_exchange,
     tailor_events,
 )
+from resumepilot_api.services.assistant import (
+    MAX_MESSAGE_CHARS,
+    decide,
+    question_back,
+    refusal,
+    situation,
+    to_intent,
+)
 from resumepilot_api.services.context import gather_context
 from resumepilot_api.services.context_budget import CHAT_PROMPT_OVERHEAD
 from resumepilot_api.services.draft_quality import incomplete_reason
 from resumepilot_api.services.grounded_answer import answer_question
-from resumepilot_api.services.grounding import safe_source
-from resumepilot_api.services.guard import RequestIntent, check_scope
+from resumepilot_api.services.intent import RequestIntent
 from resumepilot_api.services.parsing import ParseError
 from resumepilot_api.services.removal_targets import tokens
-from resumepilot_api.services.resume_editor import names_a_part
-from resumepilot_api.services.resume_edits import resume_entries
+from resumepilot_api.services.resume_editor import (
+    build_catalog,
+    page_fill,
+)
 from resumepilot_api.services.resume_import import import_uploaded_resume
+from resumepilot_api.services.retrieval import retrieve
 from resumepilot_api.services.skill_gaps import GapError, compare_requirements
 from resumepilot_api.services.source_extraction import enrich_inventory
+from resumepilot_api.services.structured import StructuredOutputError
+from resumepilot_api.services.tailoring import count_pages
 from resumepilot_api.services.tailoring_inventory import (
+    TailoringInventory,
     base_resume_material,
     build_inventory,
     load_source_documents,
@@ -72,13 +88,6 @@ from resumepilot_api.services.tailoring_inventory import (
 log = logging.getLogger(__name__)
 
 ChatEvent = tuple[str, dict]
-
-REFUSAL_BY_REASON = {
-    "too_short": prompts.REFUSAL_TOO_SHORT,
-    "too_long": prompts.REFUSAL_TOO_LONG,
-    "classifier_unavailable": prompts.SCOPE_UNAVAILABLE,
-}
-
 
 class ChatState(TypedDict, total=False):
     question: str
@@ -117,40 +126,59 @@ def _emit(name: str, data: dict) -> None:
 # --- nodes --------------------------------------------------------------------------------
 
 
-async def guard(state: ChatState, config: RunnableConfig) -> ChatState:
+async def _owned_material(files) -> TailoringInventory:
+    """Everything the candidate's files document, read without a model call."""
+    base = next((file for file in files if file.kind == "base"), None)
+    try:
+        imported = await import_uploaded_resume(base) if base else None
+        base_resume, documents, _ = base_resume_material(imported, await load_source_documents(files))
+        return build_inventory(base_resume, documents)
+    except (OSError, ParseError, ValueError):
+        # Only what the assistant can see gets poorer; the action itself reports unreadable files.
+        log.exception("Could not read the candidate's files for context")
+        return build_inventory(None, [])
+
+
+async def assistant(state: ChatState, config: RunnableConfig) -> ChatState:
+    """One decision with the whole situation in view (services/assistant.py)."""
     ctx = _ctx(config)
+    question = state["question"]
     _emit("status", {"stage": "guard"})
+    if not question.strip():
+        return {"canned": (prompts.REFUSAL_TOO_SHORT, "refused")}
+    if len(question) > MAX_MESSAGE_CHARS:
+        return {"canned": (prompts.REFUSAL_TOO_LONG, "refused")}
     async with SessionLocal() as db:
         session = await db.get(ResumeSession, ctx.session_id)
         if session is None or session.user_id != ctx.user_id:
             _emit("error", {"message": "Session not found."})
             return {"stop": True}
-        chunks = (await db.scalars(
-            select(Chunk.content).where(
-                Chunk.session_id == ctx.session_id, Chunk.user_id == ctx.user_id
-            ).order_by(Chunk.chunk_index).limit(8)
-        )).all()
-        base_upload = await db.scalar(select(UploadedFile).where(
+        jd = session.jd_text or ""
+        files = (await db.scalars(select(UploadedFile).where(
             UploadedFile.session_id == ctx.session_id, UploadedFile.user_id == ctx.user_id,
-            UploadedFile.kind == "base", UploadedFile.status == "ready",
-        ).limit(1))
+            UploadedFile.status == "ready",
+        ))).all()
+        base_upload = next((file for file in files if file.kind == "base"), None)
         latest = await db.scalar(select(Output).where(
             Output.session_id == ctx.session_id, Output.user_id == ctx.user_id,
             *([Output.id == uuid.UUID(state["based_on_output_id"])] if state.get("based_on_output_id") else []),
         ).order_by(Output.version.desc()).limit(1))
         history = await recent_history(db, ctx.user_id, ctx.session_id)
-        requested_id = state.get("based_on_output_id")
-        if requested_id and latest is None:
+        # Refused messages count too: a rephrasing only makes sense next to what was asked before.
+        recent = (await db.scalars(select(Message.content).where(
+            Message.session_id == ctx.session_id, Message.user_id == ctx.user_id, Message.role == "user",
+        ).order_by(Message.created_at.desc()).limit(2))).all()
+        if state.get("based_on_output_id") and latest is None:
             _emit("error", {"message": "That resume version was not found in this session."})
             return {"stop": True}
         try:
-            current = output_resume(latest).model_dump() if latest else None
+            current = output_resume(latest) if latest else None
         except (SavedResumeError, ValueError):
             if not base_upload:
                 _emit("error", {"message": "I couldn't safely read that saved resume version. Select another version; the existing file is unchanged."})
                 return {"stop": True}
             current = None
-        selected_incomplete = bool(latest and (current is None or incomplete_reason(output_resume(latest))))
+        selected_incomplete = bool(latest and (current is None or incomplete_reason(current)))
         saved = (await db.scalars(select(Output).where(
             Output.session_id == ctx.session_id, Output.user_id == ctx.user_id,
         ).order_by(Output.version.desc()).limit(30))).all()
@@ -161,71 +189,84 @@ async def guard(state: ChatState, config: RunnableConfig) -> ChatState:
                     complete.append(draft)
             except (SavedResumeError, ValueError):
                 continue
-        context = {
-            "selected_version_incomplete": selected_incomplete,
-            "complete_resume_versions": [{"version": draft.version} for draft in complete[:10]],
-            "current_version": latest.version if latest else None,
-            "current_resume_entries": resume_entries(current) if current else [],
-            "job_description": safe_source(session.jd_text or "")[:2000],
-            "uploaded_resume_available": base_upload is not None,
-            "uploaded_resume_filename": base_upload.filename if base_upload else None,
-            "source_excerpt": safe_source("\n\n".join(chunks))[:2000] if not current or selected_incomplete else "",
-        }
-    verdict = await check_scope(state["question"], ctx.llm, context)
-    if verdict.allowed and verdict.intent:
-        intent = verdict.intent
-        use_uploaded_source = False
-        if intent.clarification:
-            return {"canned": (intent.clarification, "clarify")}
-        if (intent.edit == "restore" and current and not selected_incomplete and names_a_part(current, state["question"])
-                and not any(word.startswith("version") for word in tokens(state["question"]))):
-            # Restoring everything would discard the other sections. The request names one part,
-            # so the editor decides what that part should say.
-            intent = intent.model_copy(update={"edit": "rewrite", "target_pages": None})
-        if intent.edit == "restore":
-            # A model may nominate any visible version number. Honor it only when the user
-            # actually requested that version; a generic restore always uses the newest complete one.
-            words = tokens(state["question"])
-            stated_versions = {int(word[1:]) for word in words if word.startswith("v") and word[1:].isdigit()}
-            stated_versions.update(int(words[i + 1]) for i, word in enumerate(words[:-1])
-                                   if word == "version" and words[i + 1].isdigit())
-            if len(stated_versions) > 1:
-                return {"canned": ("Which one of those saved versions should I restore? Nothing was changed.", "clarify")}
-            requested_version = next(iter(stated_versions), None)
-            explicit_version = requested_version is not None
-            if intent.restore_source == "upload" and explicit_version:
-                return {"canned": ("Choose either the original upload or a saved version to restore. Nothing was changed.", "clarify")}
-            source = (None if intent.restore_source == "upload" else
-                      next((draft for draft in complete if not explicit_version or draft.version == requested_version), None))
-            if source is None:
-                if base_upload and not explicit_version:
-                    use_uploaded_source = True
-                else:
-                    return {"canned": ("I couldn't find a complete saved resume to restore. Your saved versions are unchanged.", "clarify")}
-            latest = source
-            intent = intent.model_copy(update={"restore_version": source.version if source else None, "target_pages": None,
-                                              "remove_ids": [], "remove_targets": []})
-        elif intent.task == "tailor" and intent.edit == "rebuild":
-            # An uploaded original is independent of generated drafts, including broken ones.
+        evidence = await retrieve(db, ctx.embedder, question, session_id=ctx.session_id, user_id=ctx.user_id,
+                                  top_k=6) if files else []
+    inventory = await _owned_material(files)
+    catalog = build_catalog(current or Resume(), inventory, evidence)
+    filled = await asyncio.to_thread(page_fill, latest.pdf) if latest and latest.pdf else None
+    payload = situation(
+        catalog, request=question, jd=jd,
+        page={"pages": count_pages(latest.pdf), "percent_filled": round(filled * 100),
+              "text_size_pt": 10 if current is None else round(10 * current.layout.scale / 100, 1)}
+        if filled is not None else None,
+        versions=[draft.version for draft in complete], uploaded=base_upload.filename if base_upload else None,
+        recent=[],
+        budget=getattr(ctx.llm, "input_char_budget", None),
+    )
+    try:
+        # Each message is read on its own first: shown the previous one, a small model repeats it
+        # ("fill the gap" after "build my resume" rebuilt it). Earlier messages are loaded only
+        # when it can't tell what this one means.
+        decision = await decide(ctx.llm, catalog, payload)
+        if decision.action == "ask" and recent:
+            payload = {**payload, "recent_messages": [text[:200] for text in reversed(recent)], "request": payload.pop("request")}
+            decision = await decide(ctx.llm, catalog, payload)
+    except LLMQuotaError as exc:
+        _emit("error", {"message": f"{exc.user_message} Choose Local in the model picker to continue, or try the API "
+                                   "after its quota resets."})
+        return {"stop": True}
+    except LLMBusyError as exc:
+        _emit("error", {"message": exc.user_message or "The selected model is temporarily unavailable. Try again or "
+                                                       "choose another model."})
+        return {"stop": True}
+    except (LLMError, StructuredOutputError) as exc:
+        log.warning("The assistant could not decide: %s", exc)
+        return {"canned": (prompts.SCOPE_UNAVAILABLE, "refused")}
+    intent = to_intent(decision, catalog, question)
+    if intent is None:
+        if decision.action == "ask" and decision.output != "something_else":
+            return {"canned": (question_back(decision, payload, prompts.ASK_AGAIN), "clarify")}
+        return {"canned": (refusal(decision), "refused")}
+    use_uploaded_source = False
+    if intent.edit == "restore":
+        # A model may nominate any visible version number. Honor it only when the user
+        # actually requested that version; a generic restore always uses the newest complete one.
+        words = tokens(question)
+        stated_versions = {int(word[1:]) for word in words if word.startswith("v") and word[1:].isdigit()}
+        stated_versions.update(int(words[i + 1]) for i, word in enumerate(words[:-1])
+                               if word == "version" and words[i + 1].isdigit())
+        if len(stated_versions) > 1:
+            return {"canned": ("Which one of those saved versions should I restore? Nothing was changed.", "clarify")}
+        requested_version = next(iter(stated_versions), None)
+        explicit_version = requested_version is not None
+        if intent.restore_source == "upload" and explicit_version:
+            return {"canned": ("Choose either the original upload or a saved version to restore. Nothing was changed.", "clarify")}
+        source = (None if intent.restore_source == "upload" else
+                  next((draft for draft in complete if not explicit_version or draft.version == requested_version), None))
+        if source is None:
+            if base_upload and not explicit_version:
+                use_uploaded_source = True
+            else:
+                return {"canned": ("I couldn't find a complete saved resume to restore. Your saved versions are unchanged.", "clarify")}
+        latest = source
+        intent = intent.model_copy(update={"restore_version": source.version if source else None, "target_pages": None,
+                                          "remove_ids": [], "remove_targets": []})
+    elif intent.task == "tailor" and intent.edit == "rebuild":
+        # An uploaded original is independent of generated drafts, including broken ones.
+        use_uploaded_source = True
+        latest = None
+    elif intent.task == "tailor" and selected_incomplete:
+        if base_upload:
             use_uploaded_source = True
             latest = None
-        elif intent.task == "tailor" and selected_incomplete:
-            if base_upload:
-                use_uploaded_source = True
-                latest = None
-            else:
-                hint = f" Version {complete[0].version} is available to restore." if complete else ""
-                return {"canned": ("This selected draft is incomplete, so I won't continue editing it." + hint + " Ask to restore the latest complete resume.", "clarify")}
-        logging.getLogger("uvicorn.error").info("resume_intent session=%s base_version=%s operation=%s target_pages=%s",
-                                              ctx.session_id, latest.version if latest else None, intent.edit, intent.target_pages)
-        return {"intent": intent, "based_on_output_id": str(latest.id) if latest else None,
-                "use_uploaded_source": use_uploaded_source,
-                "edit_history": history}
-    if verdict.user_message:
-        _emit("error", {"message": verdict.user_message})
-        return {"stop": True}
-    reply = REFUSAL_BY_REASON.get(verdict.reason or "", prompts.REFUSAL_OFF_TOPIC)
-    return {"canned": (reply, "refused")}
+        else:
+            hint = f" Version {complete[0].version} is available to restore." if complete else ""
+            return {"canned": ("This selected draft is incomplete, so I won't continue editing it." + hint + " Ask to restore the latest complete resume.", "clarify")}
+    logging.getLogger("uvicorn.error").info("resume_intent session=%s base_version=%s operation=%s target_pages=%s",
+                                          ctx.session_id, latest.version if latest else None, intent.edit, intent.target_pages)
+    return {"intent": intent, "based_on_output_id": str(latest.id) if latest else None,
+            "use_uploaded_source": use_uploaded_source,
+            "edit_history": history}
 
 
 async def route(state: ChatState, config: RunnableConfig) -> ChatState:
@@ -373,7 +414,7 @@ async def canned(state: ChatState, config: RunnableConfig) -> ChatState:
 # --- wiring -------------------------------------------------------------------------------
 
 
-def _after_guard(state: ChatState) -> str:
+def _after_assistant(state: ChatState) -> str:
     if state.get("stop"):
         return END
     return "canned" if state.get("canned") else "route"
@@ -398,15 +439,15 @@ def _after_generate(state: ChatState) -> str:
 @lru_cache
 def build_graph() -> Any:
     g = StateGraph(ChatState)
-    g.add_node("guard", guard)
+    g.add_node("assistant", assistant)
     g.add_node("route", route)
     g.add_node("retrieve", retrieve_evidence)
     g.add_node("generate", generate)
     g.add_node("tailor", tailor)
     g.add_node("canned", canned)
 
-    g.add_edge(START, "guard")
-    g.add_conditional_edges("guard", _after_guard, ["canned", "route", END])
+    g.add_edge(START, "assistant")
+    g.add_conditional_edges("assistant", _after_assistant, ["canned", "route", END])
     g.add_conditional_edges("route", _after_route, ["canned", "tailor", "retrieve", END])
     g.add_conditional_edges("retrieve", _after_retrieve, ["canned", "generate"])
     g.add_conditional_edges("generate", _after_generate, ["canned", END])

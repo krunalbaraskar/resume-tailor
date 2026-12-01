@@ -34,8 +34,9 @@ class ComparisonModel:
         self.comparison_calls = []
 
     async def complete(self, *, system, messages, **kwargs):
-        if system == prompts.CLASSIFIER_SYSTEM:
-            return json.dumps({"allowed": True, "task": "gap", "edit": "none"})
+        if system == prompts.ASSISTANT_SYSTEM:
+            from resumepilot_api.adapters.fake_llm import decision_reply
+            return decision_reply(task="gap")
         payload = json.loads(messages[0]["content"])
         if system == prompts.EXTRACT_SYSTEM:
             return json.dumps({"entries": []})

@@ -1,6 +1,6 @@
 import pytest
 
-from resumepilot_api.services.guard import RequestIntent
+from resumepilot_api.services.intent import RequestIntent
 from resumepilot_api.services.resume_edits import (
     EditError,
     apply_selection_edit,
@@ -16,7 +16,7 @@ PREVIOUS = {
 
 
 def test_model_selected_entry_is_removed_without_changing_any_other_facts():
-    intent = RequestIntent(allowed=True, task="tailor", edit="remove", remove_ids=["P1"])
+    intent = RequestIntent(task="tailor", edit="remove", remove_ids=["P1"])
     result = apply_selection_edit(PREVIOUS, intent)
     assert [p.name for p in result.projects] == ["Task API"]
     assert result.header.name == "Ada Example"
@@ -25,7 +25,7 @@ def test_model_selected_entry_is_removed_without_changing_any_other_facts():
 
 
 def test_fitting_never_implicitly_removes_entries_listed_by_the_model():
-    intent = RequestIntent(allowed=True, task="tailor", edit="fit", target_pages=1, remove_ids=["P1", "P2"])
+    intent = RequestIntent(task="tailor", edit="fit", target_pages=1, remove_ids=["P1", "P2"])
     result = apply_selection_edit(PREVIOUS, intent)
     assert len(result.projects) == 2  # fitting removes content only after measuring the PDF
 
@@ -33,7 +33,7 @@ def test_fitting_never_implicitly_removes_entries_listed_by_the_model():
 @pytest.mark.parametrize("ids", [[], ["P99"], ["W1"]])
 def test_missing_or_invalid_removal_target_asks_for_clarification(ids):
     with pytest.raises(EditError):
-        apply_selection_edit(PREVIOUS, RequestIntent(allowed=True, task="tailor", edit="remove", remove_ids=ids))
+        apply_selection_edit(PREVIOUS, RequestIntent(task="tailor", edit="remove", remove_ids=ids))
 
 
 def test_entry_labels_describe_the_current_resume_for_the_model():
@@ -46,4 +46,4 @@ def test_entry_labels_describe_the_current_resume_for_the_model():
 
 def test_one_entry_removal_cannot_delete_multiple_entries_on_a_bad_model_plan():
     with pytest.raises(EditError):
-        apply_selection_edit(PREVIOUS, RequestIntent(allowed=True, task="tailor", edit="remove", remove_ids=["P1", "P2"]))
+        apply_selection_edit(PREVIOUS, RequestIntent(task="tailor", edit="remove", remove_ids=["P1", "P2"]))

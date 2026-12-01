@@ -26,27 +26,35 @@ if sys.platform == "win32":
 
 from resumepilot_api.core.providers import get_llm, get_local_llm, select_llm
 from resumepilot_api.domain.entities import Evidence
+from resumepilot_api.domain.resume import Resume
 from resumepilot_api.ports.llm import LLMError, used_model
+from resumepilot_api.services.assistant import decide, situation, to_intent
 from resumepilot_api.services.grounded_answer import answer_question
-from resumepilot_api.services.guard import check_scope
+from resumepilot_api.services.resume_editor import build_catalog
+from resumepilot_api.services.structured import StructuredOutputError
+from resumepilot_api.services.tailoring_inventory import build_inventory
 
 HERE = Path(__file__).parent
 
 
 async def scope_eval(llm, jd: str):
     rows = []
-    context = {"job_description": jd[:2000], "current_resume_entries": [], "uploaded_resume_available": True}
+    catalog = build_catalog(Resume(), build_inventory(None, []), [])
     for line in (HERE / "datasets" / "scope.jsonl").read_text(encoding="utf-8").splitlines():
         case = json.loads(line)
         started = time.perf_counter()
-        verdict = await check_scope(case["message"], llm, context)
+        payload = situation(catalog, request=case["message"], jd=jd, page=None, versions=[], uploaded="resume.pdf",
+                            recent=[], budget=getattr(llm, "input_char_budget", None))
+        intent, unavailable = None, False
+        try:
+            intent = to_intent(await decide(llm, catalog, payload), catalog, case["message"])
+        except (LLMError, StructuredOutputError):
+            unavailable = True
         took = time.perf_counter() - started
-        task = verdict.intent.task if verdict.intent else None
-        unavailable = verdict.reason == "classifier_unavailable"
-        allowed_ok = verdict.allowed == case["allowed"]
-        task_ok = not case["allowed"] or task == case.get("task")
-        rows.append({**case, "got_allowed": verdict.allowed, "got_task": task, "ok": allowed_ok and task_ok and not unavailable,
-                     "unavailable": unavailable, "seconds": round(took, 2)})
+        allowed, task = intent is not None, intent.task if intent else None
+        ok = allowed == case["allowed"] and (not case["allowed"] or task == case.get("task")) and not unavailable
+        rows.append({**case, "got_allowed": allowed, "got_task": task, "ok": ok, "unavailable": unavailable,
+                     "seconds": round(took, 2)})
     return rows
 
 

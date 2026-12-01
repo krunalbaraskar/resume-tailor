@@ -8,7 +8,7 @@ import unicodedata
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from resumepilot_api.services.guard import RemovalTarget, RequestIntent
+from resumepilot_api.services.intent import RemovalTarget, RequestIntent
 from resumepilot_api.services.resume_edits import EditError, resume_entries
 
 EXTRACTION_SYSTEM = """Extract only what the CURRENT user request explicitly asks to DELETE from a resume.
@@ -69,6 +69,10 @@ def quoted(reference: str, text: str) -> bool:
     return bool(reference_words) and any(words[i:i + len(reference_words)] == reference_words for i in range(len(words)))
 
 
+def _named(wanted: set[str], pool: list[dict]) -> list[tuple[int, dict]]:
+    return [(len(wanted), entry) for entry in pool if wanted <= set(tokens(entry["name"])) - _COMMON]
+
+
 def resolve_targets(previous: dict, intent: RequestIntent, request: str, history: list[dict] | None = None) -> tuple[list[str], bool]:
     if not intent.remove_targets:
         raise EditError("I couldn't verify which entry you meant. Nothing was removed. Please name the entry in the selected version.")
@@ -106,12 +110,10 @@ def resolve_targets(previous: dict, intent: RequestIntent, request: str, history
             wanted = set(tokens(reference)) - _COMMON
             if not wanted:
                 raise EditError("Please give a specific entry name. Nothing was changed.")
-            scores = []
-            for entry in candidates:
-                name = set(tokens(entry["name"])) - _COMMON
-                score = len(wanted) if wanted <= name else 0
-                if score:
-                    scores.append((score, entry))
+            scores = _named(wanted, candidates)
+            if not scores and not set(tokens(reference)) & set().union(*_SECTION_WORDS.values()):
+                # "remove <name>" doesn't say which section; the model only guessed one.
+                scores = _named(wanted, [entry for entry in entries if entry["section"] != target.section])
             best = max((score for score, _ in scores), default=0)
             selected = [entry for score, entry in scores if score == best]
             if len(selected) > 1:

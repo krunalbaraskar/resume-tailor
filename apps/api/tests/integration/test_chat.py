@@ -214,7 +214,7 @@ def test_graph_has_the_expected_shape():
     from resumepilot_api.agent.graph import build_graph
 
     graph = build_graph().get_graph()
-    assert {"guard", "route", "retrieve", "generate", "tailor", "canned"} <= set(graph.nodes)
+    assert {"assistant", "route", "retrieve", "generate", "tailor", "canned"} <= set(graph.nodes)
 
 
 def test_gap_analysis_runs_once_a_jd_exists(client, make_user):
