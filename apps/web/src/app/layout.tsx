@@ -1,3 +1,4 @@
+import { ClerkProvider } from "@clerk/nextjs";
 import type { Metadata } from "next";
 import type { ReactNode } from "react";
 
@@ -22,7 +23,19 @@ export default function RootLayout({ children }: { children: ReactNode }) {
         />
       </head>
       <body>
-        <ToastProvider>{children}</ToastProvider>
+        {process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY ? (
+          <ClerkProvider
+            signInUrl="/sign-in"
+            signUpUrl="/sign-up"
+            signInFallbackRedirectUrl="/dashboard"
+            signUpFallbackRedirectUrl="/dashboard"
+            afterSignOutUrl="/sign-in"
+          >
+            <ToastProvider>{children}</ToastProvider>
+          </ClerkProvider>
+        ) : (
+          <p className="center-note">Configure Clerk to use Resume Tailor.</p>
+        )}
       </body>
     </html>
   );

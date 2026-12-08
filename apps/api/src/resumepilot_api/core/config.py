@@ -1,4 +1,5 @@
 from typing import Literal
+from urllib.parse import urlsplit
 
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -13,7 +14,7 @@ class Settings(BaseSettings):
     Nothing secret is hard-coded; these defaults are for local dev only.
     """
 
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    model_config = SettingsConfigDict(env_file=(".env", ".env.clerk"), extra="ignore")
 
     # Database (localhost because the API runs on your machine, DB in Docker)
     database_url: str = (
@@ -28,8 +29,12 @@ class Settings(BaseSettings):
     cors_origins: str = "http://localhost:3000"
 
     # Auth
+    auth_provider: Literal["legacy", "clerk"] = "legacy"
     jwt_secret: str = DEFAULT_JWT_SECRET
     jwt_expire_minutes: int = 10080  # 7 days
+    clerk_issuer: str = ""
+    clerk_secret_key: str = ""
+    clerk_authorized_parties: str = "http://localhost:3000"
 
     # Rate limits (per minute). Login/register per IP; chat and uploads per user.
     rate_limit_enabled: bool = True
@@ -89,8 +94,14 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _production_must_be_safe(self) -> "Settings":
-        """Refuse to start in production with a guessable token secret."""
-        if self.environment == "production" and (
+        """Require complete Clerk settings and enforce production settings."""
+        if self.auth_provider == "clerk":
+            issuer = urlsplit(self.clerk_issuer)
+            if (issuer.scheme != "https" or not issuer.hostname or issuer.username is not None
+                    or issuer.path or issuer.query or issuer.fragment or not self.clerk_secret_key
+                    or not self.clerk_origins):
+                raise ValueError("Clerk auth requires an HTTPS CLERK_ISSUER, CLERK_SECRET_KEY and CLERK_AUTHORIZED_PARTIES")
+        if self.environment == "production" and self.auth_provider == "legacy" and (
             self.jwt_secret == DEFAULT_JWT_SECRET or len(self.jwt_secret) < 32
         ):
             raise ValueError(
@@ -118,6 +129,10 @@ class Settings(BaseSettings):
             if self.llm_mode == "auto" and not (cloud or local):
                 raise ValueError("Production requires a configured cloud or local model")
         return self
+
+    @property
+    def clerk_origins(self) -> set[str]:
+        return {origin.strip() for origin in self.clerk_authorized_parties.split(",") if origin.strip()}
 
 
 settings = Settings()

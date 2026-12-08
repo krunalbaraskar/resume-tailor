@@ -2,7 +2,8 @@
 
 import { DragEvent, useRef, useState } from "react";
 
-import { deleteFile, uploadFile, type FileRec } from "@/lib/api";
+import type { FileRec } from "@/lib/api";
+import { useApi } from "@/lib/useAuth";
 import { formatSize } from "@/lib/format";
 
 import { IconDoc, IconTrash, IconUpload } from "./icons";
@@ -21,6 +22,7 @@ export default function BaseResumePanel({
   files: FileRec[];
   onChanged: () => Promise<void>;
 }) {
+  const { deleteFile, uploadFile } = useApi();
   const toast = useToast();
   const base = files.find((f) => f.kind === "base") ?? null;
   const [busy, setBusy] = useState(false);

@@ -18,7 +18,7 @@ class DeleteAccountRequest(BaseModel):
 
 class UserOut(BaseModel):
     id: uuid.UUID
-    email: EmailStr
+    email: EmailStr | None
 
     model_config = {"from_attributes": True}  # build from the ORM object
 

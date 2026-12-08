@@ -60,7 +60,21 @@ npm install
 npm run dev                                 # http://localhost:3000 (use localhost, not 127.0.0.1)
 ```
 
-The API reads `apps/api/.env` (copy `.env.example`): set `JWT_SECRET` and `GEMINI_API_KEY`.
+The API reads `apps/api/.env`. Copy `.env.example` and set `GEMINI_API_KEY` if you use Gemini.
+Link the Next.js app in `apps/web` to your Clerk application and pull the development keys into
+`.env.local`. Copy the same development secret to the ignored `apps/api/.env.clerk` file.
+
+```dotenv
+AUTH_PROVIDER=clerk
+CLERK_ISSUER=https://your-instance.clerk.accounts.dev
+CLERK_SECRET_KEY=
+CLERK_AUTHORIZED_PARTIES=http://localhost:3000
+```
+
+Use the Clerk development instance’s Frontend API URL for `CLERK_ISSUER`. Sign up at
+`http://localhost:3000/sign-up`. Clerk accounts start with an empty dashboard. Existing local
+account records and saved data stay in PostgreSQL. To roll back to the previous web release,
+set `AUTH_PROVIDER=legacy` and keep the additive database migration.
 With no key it runs on a deterministic fake model, so everything works offline.
 
 Running the API on your machine instead of Docker (no PDFs unless LaTeX is installed):
@@ -105,15 +119,19 @@ python -m uv run python scripts/live_session_check.py --session-id <uuid> --jd-f
 
 ## Deploy
 
+For an AWS deployment, see the [EC2 release guide](deploy/AWS.md).
+
 One Linux server with Docker. Caddy serves HTTPS and routes `/api` to the API.
 
 ```bash
 git clone <repo> && cd resume-tailor/deploy
-cp .env.prod.example .env.prod   # SITE_ADDRESS, POSTGRES_PASSWORD, JWT_SECRET, GEMINI_API_KEY
+cp .env.prod.example .env.prod
 docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --build
 ```
 
-Production refuses to start with a weak `JWT_SECRET`, fake adapters or disabled rate limits.
+Set your site address, database password, model provider, and Clerk production keys in `.env.prod`.
+Use the exact HTTPS web origin for `CLERK_AUTHORIZED_PARTIES`. Production requires enabled rate
+limits and real model adapters.
 `/health` is liveness, `/ready` checks the database (and the local model when it's required).
 Rate limits, caches and the model circuit breaker are per process: run one API instance, or
 move them to Redis. Back up the `pgdata` and `apidata` volumes.

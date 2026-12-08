@@ -12,7 +12,6 @@ from slowapi import Limiter
 from slowapi.errors import RateLimitExceeded
 
 from resumepilot_api.core.config import settings
-from resumepilot_api.core.security import decode_access_token
 
 
 def client_ip(request: Request) -> str:
@@ -31,13 +30,9 @@ def ip_key(request: Request) -> str:
 
 
 def user_key(request: Request) -> str:
-    """The logged-in user's id (from the token), falling back to the IP for bad tokens."""
-    auth = request.headers.get("authorization", "")
-    if auth.lower().startswith("bearer "):
-        user_id = decode_access_token(auth[7:].strip())
-        if user_id is not None:
-            return f"user:{user_id}"
-    return ip_key(request)
+    """Use the account resolved by the authentication dependency."""
+    user_id = getattr(request.state, "authenticated_user_id", None)
+    return f"user:{user_id}" if user_id is not None else ip_key(request)
 
 
 limiter = Limiter(key_func=ip_key, enabled=settings.rate_limit_enabled)

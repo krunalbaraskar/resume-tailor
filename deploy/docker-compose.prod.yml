@@ -7,6 +7,12 @@
 # published ports. Data lives in named volumes: pgdata (database), apidata (uploads).
 name: resumepilot-prod
 
+x-logging: &bounded-logging
+  driver: local
+  options:
+    max-size: 10m
+    max-file: "5"
+
 services:
   db:
     image: pgvector/pgvector:pg16
@@ -22,15 +28,19 @@ services:
       timeout: 3s
       retries: 10
     restart: unless-stopped
+    logging: *bounded-logging
 
   api:
     build:
       context: ../apps/api
       dockerfile: ../../deploy/Dockerfile.api
     environment:
-      ENVIRONMENT: production # refuses to start with a weak JWT_SECRET
+      ENVIRONMENT: production
       DATABASE_URL: postgresql+psycopg://resumepilot:${POSTGRES_PASSWORD}@db:5432/resumepilot
-      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env.prod (32+ random characters)}
+      AUTH_PROVIDER: clerk
+      CLERK_ISSUER: ${CLERK_ISSUER:?set CLERK_ISSUER in .env.prod}
+      CLERK_SECRET_KEY: ${CLERK_SECRET_KEY:?set CLERK_SECRET_KEY in .env.prod}
+      CLERK_AUTHORIZED_PARTIES: ${CLERK_AUTHORIZED_PARTIES:?set CLERK_AUTHORIZED_PARTIES in .env.prod}
       TRUST_PROXY_HEADERS: "true" # Caddy tells us each visitor's real address
       COMPILER_PROVIDER: pdflatex
       STORAGE_DIR: /data/storage
@@ -63,6 +73,7 @@ services:
       db:
         condition: service_healthy
     restart: unless-stopped
+    logging: *bounded-logging
 
   web:
     build:
@@ -70,17 +81,28 @@ services:
       dockerfile: ../../deploy/Dockerfile.web
       args:
         NEXT_PUBLIC_API_URL: /api # same address as the site, so no CORS
+        NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: ${NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY:?set NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY in .env.prod}
+    environment:
+      CLERK_SECRET_KEY: ${CLERK_SECRET_KEY:?set CLERK_SECRET_KEY in .env.prod}
+      API_INTERNAL_URL: http://api:8000
+    healthcheck:
+      test: ["CMD", "node", "-e", "const s = require('node:net').connect(3000, '127.0.0.1'); s.on('connect', () => s.end()); s.on('error', () => process.exit(1));"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
     depends_on:
       - api
     restart: unless-stopped
+    logging: *bounded-logging
 
   caddy:
     image: caddy:2
     environment:
       SITE_ADDRESS: ${SITE_ADDRESS:-:80}
     ports:
-      - "80:80"
-      - "443:443"
+      - "${PUBLIC_BIND_IP:-0.0.0.0}:80:80"
+      - "${PUBLIC_BIND_IP:-0.0.0.0}:443:443"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data # certificates: keep this volume or Caddy re-requests them
@@ -89,8 +111,9 @@ services:
       api:
         condition: service_healthy
       web:
-        condition: service_started
+        condition: service_healthy
     restart: unless-stopped
+    logging: *bounded-logging
 
 volumes:
   pgdata:

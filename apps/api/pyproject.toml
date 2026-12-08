@@ -11,7 +11,7 @@ dependencies = [
   "psycopg[binary]",
   "alembic",
   "pgvector",
-  "pyjwt",
+  "pyjwt[crypto]",
   "argon2-cffi",
   "python-multipart",
   "pypdf",

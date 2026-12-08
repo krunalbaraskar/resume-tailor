@@ -2,7 +2,8 @@
 
 import { useState } from "react";
 
-import { updateSession, type Session } from "@/lib/api";
+import type { Session } from "@/lib/api";
+import { useApi } from "@/lib/useAuth";
 
 import { useToast } from "./Toast";
 
@@ -15,6 +16,7 @@ export default function JdPanel({
   session: Session;
   onSaved: (s: Session) => void;
 }) {
+  const { updateSession } = useApi();
   const toast = useToast();
   const [text, setText] = useState(session.jd_text ?? "");
   const [saving, setSaving] = useState(false);

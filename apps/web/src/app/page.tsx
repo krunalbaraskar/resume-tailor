@@ -1,15 +1,22 @@
-"use client";
+import { auth } from "@clerk/nextjs/server";
+import Link from "next/link";
+import { redirect } from "next/navigation";
 
-import { useRouter } from "next/navigation";
-import { useEffect } from "react";
+export default async function Home() {
+  if (!process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY) return null;
+  if ((await auth()).isAuthenticated) redirect("/dashboard");
 
-import { getToken } from "@/lib/api";
-
-/** The home page has nothing of its own: it forwards to the dashboard or the login page. */
-export default function Home() {
-  const router = useRouter();
-  useEffect(() => {
-    router.replace(getToken() ? "/dashboard" : "/login");
-  }, [router]);
-  return <p className="center-note">Loading…</p>;
+  return (
+    <main className="auth">
+      <div className="auth-card stack">
+        <div className="brand-row">
+          <div className="logo-mark big" aria-hidden="true">R</div>
+          <h1 className="brand-name">Resume Tailor</h1>
+        </div>
+        <p className="meta">Tailor your resume to a job description using your own files.</p>
+        <Link href="/sign-in" className="btn primary">Sign in</Link>
+        <Link href="/sign-up" className="btn">Create an account</Link>
+      </div>
+    </main>
+  );
 }

@@ -2,7 +2,8 @@
 
 import { FormEvent, KeyboardEvent, useEffect, useRef, useState } from "react";
 
-import { listMessages, streamChat, type ChatEvent, type LlmChoice, type Source } from "@/lib/api";
+import type { ChatEvent, LlmChoice, Source } from "@/lib/api";
+import { useApi } from "@/lib/useAuth";
 import { mergeHistory } from "@/lib/chatHistory";
 
 import { IconArrowUp } from "./icons";
@@ -56,6 +57,7 @@ export default function ChatPanel({
   baseOutputId?: string;
   llm?: LlmChoice; // the model the person picked (auto, api or local)
 }) {
+  const { listMessages, streamChat } = useApi();
   const [messages, setMessages] = useState<ChatMsg[]>([]);
   const [historyLoaded, setHistoryLoaded] = useState(false);
   const [text, setText] = useState("");
@@ -85,7 +87,7 @@ export default function ChatPanel({
       stale = true;
       abort.current?.abort(); // leaving the page cancels any answer in flight
     };
-  }, [sessionId]);
+  }, [sessionId, listMessages]);
 
   useEffect(() => {
     // Scroll inside the message box only (not the whole page).

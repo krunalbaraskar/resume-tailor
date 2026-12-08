@@ -27,7 +27,9 @@ services:
       dockerfile: ../../deploy/Dockerfile.api
     container_name: resumepilot_api
     env_file:
-      - ../apps/api/.env # JWT_SECRET, GEMINI_API_KEY, ...
+      - ../apps/api/.env
+      - path: ../apps/api/.env.clerk
+        required: false
     environment: # these win over .env: inside Docker the DB host is "db", not localhost
       DATABASE_URL: postgresql+psycopg://resumepilot:resumepilot@db:5432/resumepilot
       COMPILER_PROVIDER: pdflatex

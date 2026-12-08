@@ -1,14 +1,16 @@
 "use client";
 
+import { SignOutButton, useClerk, UserButton, useReverification } from "@clerk/nextjs";
+import { isReverificationCancelledError } from "@clerk/nextjs/errors";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { ReactNode, useEffect, useRef, useState } from "react";
+import { ReactNode, useState } from "react";
 
-import { me } from "@/lib/api";
-import { useLogout, useRequireAuth } from "@/lib/useAuth";
+import { deleteAccount } from "@/app/account-actions";
+import { useRequireAuth } from "@/lib/useAuth";
 
-import DeleteAccountDialog from "./DeleteAccountDialog";
-import { IconLogout, IconSessions } from "./icons";
+import { IconLogout, IconSessions, IconTrash } from "./icons";
+import { useToast } from "./Toast";
 
 export type SectionLink = { id: string; label: string; icon: ReactNode };
 
@@ -26,28 +28,28 @@ export default function AppShell({
   wide?: boolean; // true: use the whole content area (the tailor workspace) instead of one column
 }) {
   const ready = useRequireAuth();
-  const logout = useLogout();
+  const { signOut } = useClerk();
+  const verifyAndDelete = useReverification(deleteAccount);
   const pathname = usePathname();
-  const [email, setEmail] = useState<string | null>(null);
-  const [menuOpen, setMenuOpen] = useState(false);
+  const toast = useToast();
   const [deleting, setDeleting] = useState(false);
-  const menu = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    if (!ready) return;
-    me()
-      .then((u) => setEmail(u.email))
-      .catch(() => setEmail(null));
-  }, [ready]);
-
-  useEffect(() => {
-    if (!menuOpen) return;
-    const close = (e: MouseEvent) => {
-      if (menu.current && !menu.current.contains(e.target as Node)) setMenuOpen(false);
-    };
-    document.addEventListener("mousedown", close);
-    return () => document.removeEventListener("mousedown", close);
-  }, [menuOpen]);
+  async function removeAccount() {
+    if (deleting || !window.confirm("Delete your account and all your sessions, resume versions, and uploads?")) return;
+    setDeleting(true);
+    try {
+      const result = await verifyAndDelete();
+      if (result && "deleted" in result) {
+        await signOut({ redirectUrl: "/sign-in" });
+      } else if (result && "error" in result && typeof result.error === "string") {
+        toast.show(result.error);
+      }
+    } catch (error) {
+      if (!isReverificationCancelledError(error)) toast.show("Could not complete account deletion.");
+    } finally {
+      setDeleting(false);
+    }
+  }
 
   if (!ready) return <p className="center-note">Loading…</p>;
 
@@ -88,44 +90,24 @@ export default function AppShell({
         )}
 
         <div className="sidebar-foot">
-          <button className="btn outline-wide" onClick={logout}>
-            <IconLogout size={16} />
-            Log out
-          </button>
+          <SignOutButton>
+            <button className="btn outline-wide" type="button">
+              <IconLogout size={16} />
+              Log out
+            </button>
+          </SignOutButton>
         </div>
       </aside>
 
       <div className="main">
         <header className="topbar">
-          <div className="avatar-wrap" ref={menu}>
-            <button
-              className="avatar"
-              onClick={() => setMenuOpen((o) => !o)}
-              aria-label="Account menu"
-              aria-expanded={menuOpen}
-            >
-              {(email ?? "?")[0].toUpperCase()}
-            </button>
-            {menuOpen && (
-              <div className="menu" role="menu">
-                <p className="menu-email">{email ?? "Signed in"}</p>
-                <button className="menu-item" role="menuitem" onClick={logout}>
-                  Log out
-                </button>
-                <button
-                  className="menu-item danger"
-                  role="menuitem"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    setDeleting(true);
-                  }}
-                >
-                  Delete account
-                </button>
-              </div>
-            )}
-          </div>
-          <DeleteAccountDialog open={deleting} onClose={() => setDeleting(false)} />
+          <UserButton>
+            <UserButton.MenuItems>
+              <UserButton.Action label="manageAccount" />
+              <UserButton.Action label="Delete account" labelIcon={<IconTrash />} onClick={removeAccount} />
+              <UserButton.Action label="signOut" />
+            </UserButton.MenuItems>
+          </UserButton>
         </header>
         <div className={wide ? "page-wide" : "page-col"}>{children}</div>
       </div>

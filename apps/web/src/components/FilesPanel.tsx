@@ -2,7 +2,8 @@
 
 import { DragEvent, useRef, useState } from "react";
 
-import { deleteFile, uploadFile, type FileRec } from "@/lib/api";
+import type { FileRec } from "@/lib/api";
+import { useApi } from "@/lib/useAuth";
 import { formatSize } from "@/lib/format";
 
 import { IconFile, IconTrash, IconUpload } from "./icons";
@@ -22,6 +23,7 @@ export default function FilesPanel({
   files: FileRec[];
   onChanged: () => Promise<void>;
 }) {
+  const { deleteFile, uploadFile } = useApi();
   const toast = useToast();
   const context = files.filter((f) => f.kind === "context");
   const [error, setError] = useState<string | null>(null);

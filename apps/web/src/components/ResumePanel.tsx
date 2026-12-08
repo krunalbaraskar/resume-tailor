@@ -2,7 +2,8 @@
 
 import { useEffect, useState } from "react";
 
-import { fetchOutputFile, type OutputRec } from "@/lib/api";
+import type { OutputRec } from "@/lib/api";
+import { useApi } from "@/lib/useAuth";
 import { formatDate } from "@/lib/format";
 import { resolveResumeSelection } from "@/lib/resumeSelection";
 
@@ -31,6 +32,7 @@ export default function ResumePanel({
   hasUploadedResume?: boolean;
   progress: Progress | null; // what the server is doing right now, if a resume is being built
 }) {
+  const { fetchOutputFile } = useApi();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [pdfUrl, setPdfUrl] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -64,7 +66,7 @@ export default function ResumePanel({
       cancelled = true;
       if (url) URL.revokeObjectURL(url);
     };
-  }, [selected?.id, selected?.has_pdf]);
+  }, [selected?.id, selected?.has_pdf, fetchOutputFile]);
 
   async function downloadTex() {
     if (!selected) return;

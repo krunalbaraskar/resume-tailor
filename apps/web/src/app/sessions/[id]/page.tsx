@@ -20,9 +20,6 @@ import ModelPicker from "@/components/ModelPicker";
 import ResumePanel, { type Progress } from "@/components/ResumePanel";
 import { useToast } from "@/components/Toast";
 import {
-  getLlmOptions,
-  getSession,
-  listOutputs,
   type LlmChoice,
   type LlmOptions,
   type OutputRec,
@@ -30,7 +27,7 @@ import {
 } from "@/lib/api";
 import { initials, timeAgo } from "@/lib/format";
 import { loadChoice, resolveChoice, saveChoice } from "@/lib/llmChoice";
-import { useRequireAuth } from "@/lib/useAuth";
+import { useApi, useRequireAuth } from "@/lib/useAuth";
 import { useFiles } from "@/lib/useFiles";
 
 type Stage = "setup" | "tailor";
@@ -50,12 +47,13 @@ const ACTIONS = [
 
 export default function SessionPage() {
   const ready = useRequireAuth();
+  const { getLlmOptions, getSession, listOutputs } = useApi();
   const toast = useToast();
   const { id } = useParams<{ id: string }>();
 
   const [session, setSession] = useState<Session | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const { files, loaded: filesLoaded, refresh: refreshFiles } = useFiles(id);
+  const { files, loaded: filesLoaded, refresh: refreshFiles } = useFiles(id, ready);
   const [outputs, setOutputs] = useState<OutputRec[]>([]);
   const [baseOutputId, setBaseOutputId] = useState<string | null>(null);
   const [focusId, setFocusId] = useState<string | null>(null);
@@ -76,7 +74,7 @@ export default function SessionPage() {
         setLlm(resolveChoice(loadChoice(), options));
       })
       .catch(() => setLlmOptions(null));
-  }, []);
+  }, [getLlmOptions]);
   useEffect(() => {
     if (ready && stage === "tailor") refreshLlmOptions();
   }, [ready, stage, refreshLlmOptions]);
@@ -89,7 +87,7 @@ export default function SessionPage() {
     listOutputs(id)
       .then(setOutputs)
       .catch(() => setOutputs([]));
-  }, [ready, id]);
+  }, [ready, id, getSession, listOutputs]);
 
   // The stage lives in the address (#tailor), so the browser's back button and the sidebar work.
   // Opening a session from the list has no hash, so it always starts on the setup stage.
@@ -119,7 +117,7 @@ export default function SessionPage() {
         })
         .catch(() => {});
     },
-    [id, toast],
+    [id, toast, listOutputs],
   );
 
   const run = useCallback((text: string) => {

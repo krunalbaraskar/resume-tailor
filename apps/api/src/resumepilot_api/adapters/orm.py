@@ -42,8 +42,9 @@ class User(Base):
     __tablename__ = "users"
 
     id: Mapped[uuid.UUID] = _uuid_pk()
-    email: Mapped[str] = mapped_column(String(320), unique=True, index=True)
-    hashed_password: Mapped[str] = mapped_column(String(255))
+    email: Mapped[str | None] = mapped_column(String(320), unique=True, index=True)
+    hashed_password: Mapped[str | None] = mapped_column(String(255))
+    clerk_user_id: Mapped[str | None] = mapped_column(String(128), unique=True)
     created_at: Mapped[datetime] = _created_at()
 
 

@@ -6,12 +6,13 @@ import { FormEvent, useEffect, useState } from "react";
 import AppShell from "@/components/AppShell";
 import { IconTrash } from "@/components/icons";
 import { useToast } from "@/components/Toast";
-import { createSession, deleteSession, listSessions, type Session } from "@/lib/api";
+import type { Session } from "@/lib/api";
 import { formatDate, initials } from "@/lib/format";
-import { useRequireAuth } from "@/lib/useAuth";
+import { useApi, useRequireAuth } from "@/lib/useAuth";
 
 export default function DashboardPage() {
   const ready = useRequireAuth();
+  const { createSession, deleteSession, listSessions } = useApi();
   const toast = useToast();
   const [sessions, setSessions] = useState<Session[] | null>(null);
   const [name, setName] = useState("");
@@ -23,7 +24,7 @@ export default function DashboardPage() {
     listSessions()
       .then(setSessions)
       .catch((e: Error) => setError(e.message));
-  }, [ready]);
+  }, [ready, listSessions]);
 
   async function create(e: FormEvent) {
     e.preventDefault();
