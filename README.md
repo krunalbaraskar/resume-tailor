@@ -7,12 +7,38 @@ description, then ask for a tailored one-page PDF, a skill-gap analysis, intervi
 question about the fit. Every model decision is structured JSON against a schema, and every
 sentence the model writes is checked against the exact source it cites before you see it.
 
-```
-browser ── Next.js ──► FastAPI ──► LangGraph:  guard ─► route ─► retrieve ─► generate
-                          │                              └──────► tailor ─► LaTeX ─► PDF
-                          ├─ models:   Gemini (JSON Schema, temp 0) ─► fallback models ─► local Ollama
-                          ├─ search:   pgvector + Postgres full-text, Reciprocal Rank Fusion
-                          └─ storage:  Postgres 16 (versions, chunks, messages), per-user isolation
+## Architecture
+
+```mermaid
+flowchart TD
+    Browser["Candidate browser"] -->|HTTPS| Caddy["Caddy reverse proxy"]
+    Caddy -->|Web pages| Web["Next.js / React"]
+    Caddy <-->|API requests and SSE responses| API["FastAPI"]
+    Web -->|Sign-in| Clerk["Clerk"]
+    API -->|Session-token validation| Clerk
+
+    API -->|Resume and project uploads| Ingest["Parse, chunk, and embed with MiniLM"]
+    API -->|Store uploaded files| Storage["Persistent file storage"]
+    Ingest --> DB[("PostgreSQL + pgvector<br/>Sessions, chat, document chunks, resume versions")]
+
+    subgraph Workflow["LangGraph workflow"]
+        Route["Assistant and request routing"]
+        Evidence["Full corpus or hybrid retrieval<br/>Vector + full-text search with RRF"]
+        Answer["Answers and interview prep<br/>Verify claims against cited sources"]
+        Gaps["Skill-gap analysis<br/>Compare requirements with all candidate evidence"]
+        Tailor["Resume tailoring and edits<br/>Select source IDs and verify rewrites"]
+        Route -->|Questions or interview prep| Evidence --> Answer
+        Route -->|Skill gaps| Gaps
+        Route -->|Tailor or revise| Tailor
+    end
+
+    API -->|Chat requests| Route
+    Evidence --> DB
+    Gaps --> DB
+    Tailor -->|Read candidate evidence| DB
+    Workflow -.-> Models["Structured model calls<br/>Gemini fallback chain and optional local Ollama"]
+    Tailor --> PDF["Render LaTeX, compile PDF,<br/>and check page count"]
+    PDF -->|Save versioned PDF and LaTeX| DB
 ```
 
 ## What makes it different
