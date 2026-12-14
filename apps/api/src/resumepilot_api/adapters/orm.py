@@ -48,6 +48,25 @@ class User(Base):
     created_at: Mapped[datetime] = _created_at()
 
 
+class UserProfile(Base):
+    """The details every resume needs, entered once (domain/profile.py validates them)."""
+
+    __tablename__ = "profiles"
+
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    name: Mapped[str] = mapped_column(String(120))
+    email: Mapped[str] = mapped_column(String(200))
+    phone: Mapped[str] = mapped_column(String(40), default="")
+    linkedin: Mapped[str] = mapped_column(String(300), default="")
+    github: Mapped[str] = mapped_column(String(300), default="")
+    education: Mapped[list] = mapped_column(JSONB, default=list)  # [{institution, location, degree, grade, dates}]
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
 class ResumeSession(Base):
     """One 'resume project'. Named ResumeSession to avoid clashing with DB sessions."""
 

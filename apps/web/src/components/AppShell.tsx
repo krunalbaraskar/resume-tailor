@@ -3,13 +3,13 @@
 import { SignOutButton, useClerk, UserButton, useReverification } from "@clerk/nextjs";
 import { isReverificationCancelledError } from "@clerk/nextjs/errors";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
-import { ReactNode, useState } from "react";
+import { usePathname, useRouter } from "next/navigation";
+import { ReactNode, useEffect, useState } from "react";
 
 import { deleteAccount } from "@/app/account-actions";
-import { useRequireAuth } from "@/lib/useAuth";
+import { useApi, useRequireAuth } from "@/lib/useAuth";
 
-import { IconLogout, IconSessions, IconTrash } from "./icons";
+import { IconLogout, IconSessions, IconTrash, IconUser } from "./icons";
 import { useToast } from "./Toast";
 
 export type SectionLink = { id: string; label: string; icon: ReactNode };
@@ -31,8 +31,27 @@ export default function AppShell({
   const { signOut } = useClerk();
   const verifyAndDelete = useReverification(deleteAccount);
   const pathname = usePathname();
+  const router = useRouter();
+  const { getProfile } = useApi();
   const toast = useToast();
   const [deleting, setDeleting] = useState(false);
+
+  // Someone who signed up without finishing their profile (or before profiles existed) is sent
+  // to it first: every resume's header and education come from there.
+  useEffect(() => {
+    if (!ready || pathname === "/profile") return;
+    let cancelled = false;
+    getProfile()
+      .then((profile) => {
+        if (!cancelled && profile === null) router.replace("/profile?welcome=1");
+      })
+      .catch(() => {
+        /* the page itself reports API problems */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [ready, pathname, getProfile, router]);
 
   async function removeAccount() {
     if (deleting || !window.confirm("Delete your account and all your sessions, resume versions, and uploads?")) return;
@@ -67,6 +86,14 @@ export default function AppShell({
           >
             <IconSessions />
             Sessions
+          </Link>
+          <Link
+            href="/profile"
+            className={`nav-item ${pathname === "/profile" ? "active" : ""}`}
+            aria-current={pathname === "/profile" ? "page" : undefined}
+          >
+            <IconUser />
+            Profile
           </Link>
         </nav>
 

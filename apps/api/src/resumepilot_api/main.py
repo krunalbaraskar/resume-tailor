@@ -11,7 +11,15 @@ from resumepilot_api.core.db import SessionLocal
 from resumepilot_api.core.providers import api_provider_name, get_local_llm
 from resumepilot_api.core.ratelimit import limiter, rate_limit_handler
 from resumepilot_api.domain.latex_render import set_default_template
-from resumepilot_api.http.routers import auth, chat, files, llm, outputs, sessions
+from resumepilot_api.http.routers import (
+    auth,
+    chat,
+    files,
+    llm,
+    outputs,
+    profile,
+    sessions,
+)
 
 # Our own INFO logs (scope decisions, context mode, rejected claims, rewrite reverts) are the
 # operational record of what the LLM pipeline did; uvicorn only configures its own loggers.
@@ -38,6 +46,7 @@ app.add_middleware(
 )
 
 app.include_router(auth.router)
+app.include_router(profile.router)
 app.include_router(sessions.router)
 app.include_router(files.router)
 app.include_router(chat.router)

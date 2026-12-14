@@ -28,6 +28,7 @@ class Education(ResumeModel):
     institution: str = Field(max_length=200)
     location: str = Field(default="", max_length=120)
     degree: str = Field(default="", max_length=200)
+    grade: str = Field(default="", max_length=60)  # "CPI: 8.53"; set in bold after the degree
     dates: str = Field(default="", max_length=60)
 
 

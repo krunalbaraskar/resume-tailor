@@ -27,6 +27,7 @@ from resumepilot_api.domain.latex_render import (
     render_tex,
     template_fallbacks,
 )
+from resumepilot_api.domain.profile import apply_profile
 from resumepilot_api.domain.resume import Layout, Resume, SkillGroup
 from resumepilot_api.domain.saved_resume import SavedResumeError, output_resume
 from resumepilot_api.ports.compiler import CompileError, CompilerPort
@@ -46,6 +47,7 @@ from resumepilot_api.services.draft_quality import incomplete_reason
 from resumepilot_api.services.grounding import contains_skill
 from resumepilot_api.services.intent import RequestIntent
 from resumepilot_api.services.parsing import ParseError
+from resumepilot_api.services.profiles import load_profile
 from resumepilot_api.services.removal_targets import extract_targets, resolve_targets
 from resumepilot_api.services.resume_editor import (
     apply_layout,
@@ -273,6 +275,8 @@ async def tailor_events(
             .order_by(Output.version.desc())
             .limit(1)
         )
+        # Name, contact details and education the candidate entered once, at sign-up.
+        profile = await load_profile(db, user_id)
     try:
         previous = output_resume(previous_output).model_dump() if previous_output else None
     except (SavedResumeError, ValueError):
@@ -546,12 +550,16 @@ async def tailor_events(
     if not selection_edit and not editing and not role_selection:
         # The free-form builder writes the whole resume; it must not lose the essentials.
         final = keep_essentials(final, imported.resume if imported else None)
+    if not restoring and not uploaded_restore:
+        # The profile is the candidate's own statement of who they are: it fills the header and
+        # education whether or not a resume was uploaded. Restores stay exactly as saved.
+        final = apply_profile(final, profile)
     if not final.header.name.strip() and not selection_edit:
         warnings.append(
-            "Your name and contact details are missing: no resume was uploaded to this session. Upload your resume "
-            "(PDF or .tex) so your header and education are included." if base_file is None else
-            f"Your name and contact details couldn't be read from {base_file.filename}. Make sure your name is the "
-            "first line of the resume, followed by your contact line.")
+            "Your name and contact details are missing: no resume was uploaded to this session. Fill in your "
+            "profile (or upload your resume) so your header and education are included." if base_file is None else
+            f"Your name and contact details couldn't be read from {base_file.filename}. Fill in your profile, or "
+            "make sure your name is the first line of the resume, followed by your contact line.")
     if incomplete_reason(final):
         async for event in canned_events(user_id, session_id, question, "The model returned an incomplete draft, so no new resume was saved. Your existing versions are unchanged.", "tailor"):
             yield event

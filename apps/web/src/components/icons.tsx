@@ -29,7 +29,14 @@ export const IconSessions = ({ size }: IconProps) => (
   </Svg>
 );
 
-export const IconInfo = ({ size }: IconProps) => (
+export const IconUser = ({ size }: IconProps) => (
+  <Svg size={size}>
+    <circle cx="12" cy="8" r="4" />
+    <path d="M4 21a8 8 0 0 1 16 0" />
+  </Svg>
+);
+
+export const IconInfo =({ size }: IconProps) => (
   <Svg size={size}>
     <circle cx="12" cy="12" r="9" />
     <path d="M12 11v5M12 8h.01" />

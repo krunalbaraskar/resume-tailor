@@ -28,7 +28,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
             signInUrl="/sign-in"
             signUpUrl="/sign-up"
             signInFallbackRedirectUrl="/dashboard"
-            signUpFallbackRedirectUrl="/dashboard"
+            signUpFallbackRedirectUrl="/profile?welcome=1"
             afterSignOutUrl="/sign-in"
           >
             <ToastProvider>{children}</ToastProvider>

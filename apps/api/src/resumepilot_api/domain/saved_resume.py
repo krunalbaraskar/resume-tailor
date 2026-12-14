@@ -151,7 +151,9 @@ def from_saved_tex(tex: str) -> Resume:
     result = Resume.model_validate(data)
     # Reconstruct exactly the visible saved body. Never quietly accept a partial parse.
     compact = lambda value: re.sub(r"\s+", "", value)
-    if compact(body) not in (compact(render_body(result)), compact(render_body(result, legacy_achievements=True))):
+    renders = {compact(render_body(result, legacy_achievements=old_titles, legacy_education=old_schools))
+               for old_titles in (False, True) for old_schools in (False, True)}
+    if compact(body) not in renders:
         raise SavedResumeError("Saved content could not be recovered losslessly")
     return result
 

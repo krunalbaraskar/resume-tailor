@@ -9,7 +9,7 @@ import re
 import unicodedata
 from pathlib import Path
 
-from resumepilot_api.domain.resume import Achievement, Layout, Resume
+from resumepilot_api.domain.resume import Achievement, Education, Layout, Resume
 
 log = logging.getLogger(__name__)
 
@@ -325,6 +325,20 @@ def _header(resume: Resume) -> list[str]:
     return lines
 
 
+def _education(e: Education, legacy: bool = False) -> list[str]:
+    """One school. Missing details are left out: no "; " before an absent grade, and no empty
+    second row (it would leave a blank line) when there is neither a degree, a grade nor dates.
+    `legacy` reproduces documents saved when that empty row was still printed."""
+    degree, grade, dates = e.degree.strip(), e.grade.strip(), e.dates.strip()
+    detail = "; ".join(part for part in (esc(degree), rf"\textbf{{{esc(grade)}}}" if grade else "") if part)
+    if not detail and not dates and not legacy:
+        return [r"    \resumeProjectHeading",
+                rf"        {{\normalsize\textbf{{{esc(e.institution)}}}}}{{\normalsize {esc(e.location)}}}"]
+    return [r"    \resumeSubheading",
+            f"        {{{esc(e.institution)}}}{{{esc(e.location)}}}",
+            f"        {{{detail}}}{{{esc(dates)}}}"]
+
+
 HEADING_TECH_CHARS = 95  # name + stack on one tabular row; longer runs off the page
 
 
@@ -369,19 +383,19 @@ def keeps_stacks(resume: Resume, layout: Layout) -> bool:
                for p in resume.projects)
 
 
-def render_body(resume: Resume, *, legacy_achievements: bool = False) -> str:
-    """`legacy_achievements` reproduces documents saved when every title ended in a colon."""
+def render_body(resume: Resume, *, legacy_achievements: bool = False, legacy_education: bool = False) -> str:
+    """`legacy_achievements` reproduces documents saved when every title ended in a colon;
+    `legacy_education` those saved when a school with no details still had an empty second row."""
     out = _header(resume)
     known = [item for group in resume.skills for item in group.items] + [t for p in resume.projects for t in p.tech]
     pattern = _emphasis_pattern(resume.emphasis, known)
     wanted = {t.strip().casefold() for t in resume.emphasis}
 
-    if resume.education:
+    education = [e for e in resume.education if e.institution.strip() or legacy_education]
+    if education:
         out += ["", r"\section{Education}", r"\resumeSubHeadingListStart"]
-        for e in resume.education:
-            out += [r"    \resumeSubheading",
-                    f"        {{{esc(e.institution)}}}{{{esc(e.location)}}}",
-                    f"        {{{esc(e.degree)}}}{{{esc(e.dates)}}}"]
+        for e in education:
+            out += _education(e, legacy_education)
         out.append(r"\resumeSubHeadingListEnd")
 
     if resume.experience:

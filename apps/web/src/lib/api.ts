@@ -47,6 +47,25 @@ export type OutputRec = {
 
 export type Source = { label: string; filename: string; section: string | null; page: number | null };
 
+/** One school on the profile. Only the institution is required. */
+export type ProfileEducation = {
+  institution: string;
+  location: string;
+  degree: string;
+  grade: string; // "CPI: 8.53", "85.8%"
+  dates: string; // "Aug 2023 – May 2027"
+};
+
+/** Filled in once after sign-up; every resume's header and Education section come from it. */
+export type Profile = {
+  name: string;
+  email: string;
+  phone: string;
+  linkedin: string;
+  github: string;
+  education: ProfileEducation[];
+};
+
 /** Which model answers: auto = the API first, the local model if the API is out of quota. */
 export type LlmChoice = "auto" | "api" | "local";
 export type LlmOption = { id: LlmChoice; label: string; detail: string; available: boolean };
@@ -77,7 +96,10 @@ async function errorMessage(res: Response): Promise<string> {
   try {
     const body = await res.json();
     if (typeof body.detail === "string") return body.detail;
-    if (Array.isArray(body.detail) && body.detail[0]?.msg) return String(body.detail[0].msg);
+    if (Array.isArray(body.detail) && body.detail[0]?.msg) {
+      // Pydantic prefixes custom messages: "Value error, Enter your name" -> "Enter your name".
+      return String(body.detail[0].msg).replace(/^Value error, /, "");
+    }
   } catch {
     /* not JSON */
   }
@@ -106,6 +128,16 @@ export function createApi(getToken: () => Promise<string | null>) {
   }
 
   return {
+    /** null until the user has filled in their profile. */
+    async getProfile(): Promise<Profile | null> {
+      try {
+        return await request<Profile>("/profile");
+      } catch (e) {
+        if (e instanceof ApiError && e.status === 404) return null;
+        throw e;
+      }
+    },
+    saveProfile: (profile: Profile) => request<Profile>("/profile", { method: "PUT", ...json(profile) }),
     listSessions: () => request<Session[]>("/sessions"),
     getSession: (id: string) => request<Session>(`/sessions/${id}`),
     createSession: (name: string) => request<Session>("/sessions", { method: "POST", ...json({ name }) }),
