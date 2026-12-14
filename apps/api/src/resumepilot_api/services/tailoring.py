@@ -43,9 +43,13 @@ def parse_resume(text: str) -> Resume:
     if start == -1 or end <= start:
         raise TailorError("no JSON object found")
     try:
-        return Resume.model_validate_json(text[start : end + 1])
+        parsed = Resume.model_validate_json(text[start : end + 1])
     except (ValidationError, json.JSONDecodeError) as exc:
         raise TailorError(str(exc)) from exc
+    # A summary, custom sections and headings are only ever set by the verified chat editor
+    # (services/resume_operations.py), never taken unchecked from a whole generated resume.
+    return parsed.model_copy(update={"summary": "", "extra_sections": [], "section_order": [], "section_titles": {},
+                                     "ordered_skill_groups": []})
 
 
 def _norm(text: str) -> str:

@@ -50,7 +50,7 @@ class Decision(BaseModel):
     job_text: Literal["job_posting", "not_a_job_posting", "missing"] = "job_posting"
     output: Literal["resume", "information", "something_else"]
     action: Literal["change_resume", "build_resume", "restore_resume", "answer", "ask", "decline"]
-    change: Literal["none", "layout", "content", "both", "length", "remove"] = "none"
+    change: Literal["none", "layout", "content", "details", "both", "length", "remove"] = "none"
     text_size: Literal["unchanged", "larger", "smaller"] = "unchanged"
     fill_page: bool = False
     as_uploaded: bool = False
@@ -138,8 +138,9 @@ async def decide(llm: LLMPort, catalog: Catalog, payload: dict) -> Decision:
     pointed = named_slots(catalog, request)
 
     def check(decision: Decision) -> None:
-        if decision.action != "change_resume" or _about(decision, pointed, request) not in ("content", "both"):
-            return
+        if (decision.action != "change_resume" or decision.change == "details" or decision.new_claim
+                or _about(decision, pointed, request) not in ("content", "both")):
+            return  # "details" works on the whole resume; its operations name their own targets
         if unknown := set(decision.entries) - set(catalog.slots):
             raise ValueError(f"unknown entries {sorted(unknown)[:6]}; use only ids from the resume list")
         if named and not set(decision.entries) & set(named):
@@ -165,9 +166,6 @@ def to_intent(decision: Decision, catalog: Catalog, request: str) -> RequestInte
     if (decision.relevance == "unrelated" or decision.action in ("ask", "decline")
             or decision.output == "something_else"):
         return None
-    if (decision.new_claim and decision.action == "change_resume"
-            and not any(mentioned(slot.name, request) for slot in catalog.slots.values())):
-        return None  # it dictates a fact about something the files don't have
     # "answer" with a resume as the output contradicts itself; the output is the concrete part.
     if decision.action == "answer" and not (decision.output == "resume" and decision.entries):
         return RequestIntent(task={"skills_gap": "gap", "interview": "prep"}.get(decision.topic, "qa"))
@@ -182,6 +180,12 @@ def to_intent(decision: Decision, catalog: Catalog, request: str) -> RequestInte
         # They named one part, so restoring everything would throw away the other parts.
         return RequestIntent(task="tailor", edit="rewrite", goal=EditGoal(
             understanding=decision.understanding[:600], about="content", as_uploaded=True, entries=sorted(named)))
+    if decision.action == "change_resume" and (decision.change == "details" or decision.new_claim):
+        # Headings, order, names, dates, links, skill groups, a summary, their own sections, or a
+        # fact they state about themselves: typed operations, each checked (resume_operations.py).
+        return RequestIntent(task="tailor", edit="restructure", goal=EditGoal(
+            understanding=decision.understanding[:600], about="content", claim=decision.new_claim,
+            entries=decision.entries))
     about = _about(decision, named, request)
     if about == "length":
         return RequestIntent(task="tailor", edit="fit", target_pages=decision.target_pages or 1)

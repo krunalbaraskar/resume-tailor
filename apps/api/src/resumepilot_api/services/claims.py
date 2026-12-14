@@ -177,6 +177,18 @@ def unsupported_entities(text: str, support: str, allowed: str = "") -> list[str
     return sorted(e for e in entities(text) if not present(e, pool))
 
 
+def widened_words(text: str, support: str) -> list[str]:
+    """Scope words ("scalable", "production") the support never uses."""
+    have = set(re.findall(r"[a-z-]+", fold(support)))
+    return sorted({w for w in re.findall(r"[a-z-]+", fold(text)) if w in _SCOPE} - have)
+
+
+def inflated_words(text: str, support: str) -> list[str]:
+    """Ownership words ("led", "architected") the support never uses."""
+    have = set(re.findall(r"[a-z]+", fold(support)))
+    return sorted({w for w in re.findall(r"[a-z]+", fold(text)) if w in _INFLATION} - have)
+
+
 def unsupported_numbers(text: str, support: str) -> list[str]:
     return sorted(numbers(strip_citations(text)) - numbers(support))
 

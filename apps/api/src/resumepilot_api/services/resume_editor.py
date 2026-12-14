@@ -55,6 +55,7 @@ from resumepilot_api.services.grounding import (
 )
 from resumepilot_api.services.intent import EditGoal
 from resumepilot_api.services.removal_targets import tokens
+from resumepilot_api.services.resume_edits import EditError
 from resumepilot_api.services.structured import payload_size, structured_call
 from resumepilot_api.services.tailoring_inventory import (
     LEFTOVER_SUFFIX,
@@ -502,6 +503,15 @@ async def plan_edit(llm: LLMPort, resume: Resume, inventory: TailoringInventory,
     # Reading free-form notes may have revealed an entry the assistant could not list yet.
     goal.entries += [slot.id for slot in catalog.slots.values() if not slot.on_resume and goal.about != "layout"
                      and slot.id not in goal.entries and mentioned(slot.name, request)]
+    if goal.about != "layout" and goal.additions == "none" and not goal.as_uploaded:
+        # Shortening, rewording or deleting a line of an entry that isn't on this version would
+        # ADD that entry ("delete the TinyKV bullet" put TinyKV on the resume). Say so instead.
+        absent = [catalog.slots[key] for key in goal.entries if key in catalog.slots and not catalog.slots[key].on_resume]
+        goal.entries = [key for key in goal.entries if key not in {slot.id for slot in absent}]
+        if absent and not goal.entries:
+            names = " and ".join(dict.fromkeys(slot.name for slot in absent))
+            raise EditError(f"{names} isn't on this version of your resume, so there was nothing there to change. "
+                            "Nothing was changed. Ask me to add it if you want it on the resume.")
     if goal.about == "layout":
         log.info("resume_edit about=layout size=%s fill=%s", goal.text_size, goal.fill_page)
         return EditResult(resume.model_copy(deep=True), [], goal, EditPlan(), 0, *_layout_of(goal))

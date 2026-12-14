@@ -92,7 +92,8 @@ def resolve_targets(previous: dict, intent: RequestIntent, request: str, history
             reference = target.context_reference
         if target.selector == "all":
             words = set(tokens(reference))
-            if not words & {"all", "every", "entire"} or not words & _SECTION_WORDS[target.section]:
+            # "remove the Achievements section" names the section itself, which is as explicit as "all".
+            if not words & {"all", "every", "entire", "section", "heading"} or not words & _SECTION_WORDS[target.section]:
                 raise EditError("A whole-section deletion wasn't explicitly requested. Nothing was changed.")
             selected = candidates
         elif target.selector == "ordinal":

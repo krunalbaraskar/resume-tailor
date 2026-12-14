@@ -9,7 +9,15 @@ import re
 import unicodedata
 from pathlib import Path
 
-from resumepilot_api.domain.resume import Achievement, Education, Layout, Resume
+from resumepilot_api.domain.resume import (
+    DEFAULT_TITLES,
+    SECTION_KEYS,
+    Achievement,
+    Education,
+    Layout,
+    Resume,
+    extra_key,
+)
 
 log = logging.getLogger(__name__)
 
@@ -386,20 +394,28 @@ def keeps_stacks(resume: Resume, layout: Layout) -> bool:
 def render_body(resume: Resume, *, legacy_achievements: bool = False, legacy_education: bool = False) -> str:
     """`legacy_achievements` reproduces documents saved when every title ended in a colon;
     `legacy_education` those saved when a school with no details still had an empty second row."""
-    out = _header(resume)
     known = [item for group in resume.skills for item in group.items] + [t for p in resume.projects for t in p.tech]
     pattern = _emphasis_pattern(resume.emphasis, known)
     wanted = {t.strip().casefold() for t in resume.emphasis}
+    titles = {**DEFAULT_TITLES, **{key: value for key, value in resume.section_titles.items() if value.strip()}}
+
+    def heading(key: str) -> list[str]:
+        return ["", rf"\section{{{esc(titles[key])}}}"]
+
+    blocks: dict[str, list[str]] = {}
+    if resume.summary.strip():
+        blocks["summary"] = [*heading("summary"), rf"{{\small {esc(' '.join(resume.summary.split()))}}}"]
 
     education = [e for e in resume.education if e.institution.strip() or legacy_education]
     if education:
-        out += ["", r"\section{Education}", r"\resumeSubHeadingListStart"]
+        out = [*heading("education"), r"\resumeSubHeadingListStart"]
         for e in education:
             out += _education(e, legacy_education)
         out.append(r"\resumeSubHeadingListEnd")
+        blocks["education"] = out
 
     if resume.experience:
-        out += ["", r"\section{Work Experience}", r"\resumeSubHeadingListStart"]
+        out = [*heading("experience"), r"\resumeSubHeadingListStart"]
         for x in resume.experience:
             company = _link(x.url, esc(x.company)) if x.url else esc(x.company)
             out += [r"    \resumeSubheading",
@@ -407,9 +423,10 @@ def render_body(resume: Resume, *, legacy_achievements: bool = False, legacy_edu
                     f"        {{{esc(x.title)}}}{{{esc(x.dates)}}}",
                     *_bullets(x.bullets, pattern, wanted)]
         out.append(r"\resumeSubHeadingListEnd")
+        blocks["experience"] = out
 
     if resume.projects:
-        out += ["", r"\section{Projects}", r"\resumeSubHeadingListStart"]
+        out = [*heading("projects"), r"\resumeSubHeadingListStart"]
         for p in resume.projects:
             name = rf"\textbf{{{esc(p.name)}}}"
             if safe_url(p.url):
@@ -419,23 +436,37 @@ def render_body(resume: Resume, *, legacy_achievements: bool = False, legacy_edu
             out += [r"    \resumeProjectHeading", f"        {{{name}{tech}}}{{{esc(p.year)}}}",
                     *_bullets(p.bullets, pattern, wanted)]
         out.append(r"\resumeSubHeadingListEnd")
+        blocks["projects"] = out
 
     groups = [g for g in resume.skills if g.items]
     if groups:
-        out += ["", r"\section{Skills}", r"\begin{itemize}[leftmargin=0.15in,itemsep=0pt]"]
+        out = [*heading("skills"), r"\begin{itemize}[leftmargin=0.15in,itemsep=0pt]"]
         for g in groups:
-            # Skills the JD asks for come first in their group and are set in bold.
-            items = sorted(g.items, key=lambda item: item.casefold() not in wanted)
+            # Skills the JD asks for come first in their group and are set in bold, unless the
+            # candidate chose the order of this group themselves.
+            items = g.items if g.label in resume.ordered_skill_groups else sorted(
+                g.items, key=lambda item: item.casefold() not in wanted)
             shown = ", ".join(rf"\textbf{{{esc(i)}}}" if i.casefold() in wanted else esc(i) for i in items)
             out.append(rf"    \item \textbf{{{esc(g.label)}:}} {shown}")
         out.append(r"\end{itemize}")
+        blocks["skills"] = out
 
     if resume.achievements:
-        out += ["", r"\section{Achievements}", r"\begin{itemize}[leftmargin=0.15in,itemsep=1pt]"]
+        out = [*heading("achievements"), r"\begin{itemize}[leftmargin=0.15in,itemsep=1pt]"]
         out += [_achievement(a, legacy_achievements) for a in resume.achievements]
         out.append(r"\end{itemize}")
+        blocks["achievements"] = out
 
-    return "\n".join(out)
+    for section in resume.extra_sections:
+        if section.items:
+            out = ["", rf"\section{{{esc(section.title)}}}", r"\begin{itemize}[leftmargin=0.15in,itemsep=1pt]"]
+            out += [_achievement(Achievement(title=i.title, description=i.detail, date=i.date)) for i in section.items]
+            out.append(r"\end{itemize}")
+            blocks.setdefault(extra_key(section), out)
+
+    # The candidate's order first, then every other section in its default place.
+    order = [key for key in dict.fromkeys([*resume.section_order, *SECTION_KEYS, *blocks]) if key in blocks]
+    return "\n".join([*_header(resume), *(line for key in order for line in blocks[key])])
 
 
 # Typesetting only: an importer reading the .tex back skips everything between these comments.

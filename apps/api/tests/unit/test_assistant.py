@@ -165,14 +165,18 @@ def test_questions_go_to_the_grounded_answer_step(topic, task):
 
 
 @pytest.mark.parametrize("fields", [{"action": "decline"}, {"action": "change_resume", "output": "something_else"},
-                                    {"action": "change_resume", "change": "content", "new_claim": True}])
+                                    {"action": "change_resume", "relevance": "unrelated", "change": "details"}])
 def test_nothing_is_done_when_it_declines_or_the_output_is_not_a_resume(fields):
     assert intent("add five years at Initech", **fields) is None
 
 
-def test_a_claim_about_a_documented_entry_is_edited_from_the_files_only():
-    result = intent("say i led a team at acme robotics", change="content", new_claim=True, entries=["W1"])
-    assert result.goal.claim and result.goal.entries == ["W1"]
+@pytest.mark.parametrize("fields", [{"change": "content", "new_claim": True}, {"change": "details"},
+                                    {"change": "details", "new_claim": True, "entries": ["W1"]}])
+def test_details_and_facts_they_state_go_to_the_checked_operations(fields):
+    """A fact the candidate states about themselves is theirs to state; it is checked against
+    their own messages and recorded (services/resume_operations.py, services/chat_facts.py)."""
+    result = intent("my Acme Robotics internship ended in May 2024", **fields)
+    assert result.edit == "restructure" and result.goal.claim == fields.get("new_claim", False)
 
 
 def test_refusals_use_fixed_wording_so_they_cannot_carry_what_was_refused():

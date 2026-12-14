@@ -41,6 +41,7 @@ from resumepilot_api.ports.llm import (
     LLMRefusedError,
     used_model,
 )
+from resumepilot_api.services import chat_facts
 from resumepilot_api.services.bullet_rewrite import rewrite_bullets
 from resumepilot_api.services.context_budget import TAILOR_PROMPT_OVERHEAD, fit_evidence
 from resumepilot_api.services.draft_quality import incomplete_reason
@@ -66,6 +67,7 @@ from resumepilot_api.services.resume_edits import (
 from resumepilot_api.services.resume_import import (
     import_uploaded_resume,
 )
+from resumepilot_api.services.resume_operations import OperationResult, plan_operations
 from resumepilot_api.services.retrieval import retrieve
 from resumepilot_api.services.role_tailoring import RolePlanError, select_for_role
 from resumepilot_api.services.source_documents import original_source_text
@@ -226,6 +228,18 @@ MAX_BASE_RESUME_CHARS = 14_000  # a resume is a few pages; this is far more than
 MAX_TRIM_STEPS = 300  # each step is one rebuild of the PDF (a second or two)
 
 
+def unchanged_reply(operated: OperationResult) -> str:
+    """Why a change asked for in chat left the resume as it was."""
+    if operated.already and not operated.rejected:
+        return "Nothing needed to change: " + "; ".join(operated.already[:3]) + "."
+    if operated.rejected:
+        unsupported = any("neither your files" in reason for reason in operated.rejected)
+        return ("I didn't change anything: " + "; ".join(operated.rejected[:3]) + "."
+                + (" If it's true, tell me the exact wording to use, or upload a note that shows it." if unsupported else ""))
+    return ("I didn't change anything: I couldn't tell what to change from that. Name the section, entry or "
+            "line, and what it should say or where it should go.")
+
+
 async def tailor_events(
     *,
     user_id: uuid.UUID,
@@ -288,7 +302,15 @@ async def tailor_events(
     base_file = next((file for file in source_files if file.kind == "base"), None)
     # A change to the current version is reasoned about over ALL the material: the uploaded
     # resume, every documented fact and retrieved passages (see services/resume_editor.py).
-    editing = bool(previous and intent and intent.edit == "rewrite" and intent.goal and not use_uploaded_source)
+    editing = bool(previous and intent and intent.edit in ("rewrite", "restructure") and intent.goal
+                   and not use_uploaded_source)
+    restructuring = bool(editing and intent.edit == "restructure")
+    if intent and intent.edit == "restructure" and not previous and not use_uploaded_source:
+        answer = ("There's no resume in this session yet, so there's nothing to change. Ask me to build it first "
+                  "(for example \"build my resume for this job\"), then tell me what to change.")
+        async for event in canned_events(user_id, session_id, question, answer, "clarify"):
+            yield event
+        return
     if base_file and (use_uploaded_source or editing or not previous):
         try:
             imported = await import_uploaded_resume(base_file)
@@ -419,6 +441,8 @@ async def tailor_events(
     role_selection = None
     rewrite = None
     edited = None
+    operated = None
+    stated_saved = True
     page_limit = 1
     edit_template = base_tex
     measured = False  # did any candidate layout produce a readable PDF?
@@ -442,7 +466,16 @@ async def tailor_events(
             return await measure(candidate)
 
     try:
-        if editing:
+        if restructuring:
+            current = Resume.model_validate(previous)
+            said = [row["content"] for row in edit_history or [] if row["role"] == "user"][-2:]
+            operated = await plan_operations(llm, current, inventory, question, [*said, question], complete_jd)
+            resume = operated.resume
+            if resume.model_dump() == previous:
+                async for event in canned_events(user_id, session_id, question, unchanged_reply(operated), "tailor"):
+                    yield event
+                return
+        elif editing:
             current = Resume.model_validate(previous)
             page_limit = count_pages(previous_output.pdf) or 1 if previous_output.pdf else 1
             edited = await plan_edit(llm, current, inventory, evidence, question, complete_jd, intent.goal)
@@ -550,9 +583,10 @@ async def tailor_events(
     if not selection_edit and not editing and not role_selection:
         # The free-form builder writes the whole resume; it must not lose the essentials.
         final = keep_essentials(final, imported.resume if imported else None)
-    if not restoring and not uploaded_restore:
+    if not previous and not uploaded_restore:
         # The profile is the candidate's own statement of who they are: it fills the header and
-        # education whether or not a resume was uploaded. Restores stay exactly as saved.
+        # education of every build, whether or not a resume was uploaded. Edits keep what the
+        # version had (including details changed in chat); restores stay exactly as saved.
         final = apply_profile(final, profile)
     if not final.header.name.strip() and not selection_edit:
         warnings.append(
@@ -560,6 +594,8 @@ async def tailor_events(
             "profile (or upload your resume) so your header and education are included." if base_file is None else
             f"Your name and contact details couldn't be read from {base_file.filename}. Fill in your profile, or "
             "make sure your name is the first line of the resume, followed by your contact line.")
+    if operated and operated.stated:
+        warnings.append("From the chat, not your files: " + "; ".join(fact.rstrip(". ") for fact in operated.stated[:6]) + ".")
     if incomplete_reason(final):
         async for event in canned_events(user_id, session_id, question, "The model returned an incomplete draft, so no new resume was saved. Your existing versions are unchanged.", "tailor"):
             yield event
@@ -699,6 +735,8 @@ async def tailor_events(
         await db.commit()
         output_id, version = output.id, output.version
 
+    if operated and operated.stated:
+        stated_saved = await chat_facts.record_stated(user_id, session_id, operated.stated)
     # The full list of notes lives in the resume panel (in a compact bar), not in the chat.
     answer = (f"Restored your original uploaded resume as version {version}." if uploaded_restore else
               f"Restored the complete resume from version {previous_output.version} as version {version}."
@@ -721,6 +759,16 @@ async def tailor_events(
         if final.emphasis:
             shown = ", ".join(final.emphasis[:6]) + (" and more" if len(final.emphasis) > 6 else "")
             answer += f" Highlighted the skills this job asks for: {shown}."
+    if operated:
+        answer = f"Version {version} is ready: " + "; ".join(operated.applied) + "."
+        if operated.rejected:
+            answer += " Not changed: " + "; ".join(operated.rejected[:4]) + "."
+        if operated.stated:
+            them = "it" if len(operated.stated) == 1 else "them"
+            answer += (" Taken from what you told me, not from your files: "
+                       + "; ".join(fact.rstrip(". ") for fact in operated.stated[:4])
+                       + (f". I saved {them} to {chat_facts.FILENAME} in your files, where you can check or delete {them}."
+                          if stated_saved else ". I couldn't save this to your files, so a new build won't include it."))
     if rewrite and rewrite.reworded:
         answer += (f" Reworded {rewrite.reworded} bullet{'s' if rewrite.reworded != 1 else ''} to lead with "
                    "what this job needs")

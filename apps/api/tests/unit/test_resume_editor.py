@@ -80,6 +80,17 @@ async def test_more_content_adds_documented_lines_without_repeating_a_reworded_o
     assert result.summary == ["SkyEasy: 1 → 3 bullets"]
 
 
+async def test_shortening_or_deleting_in_an_entry_that_isnt_shown_never_adds_it():
+    """"Delete the Churn Analysis bullet" used to put Churn Analysis on the resume."""
+    from resumepilot_api.services.resume_edits import EditError
+
+    llm = Scripted({"entries": ["P2"], "additions": "none"},
+                   {"changes": [{"entry": "P2", "lines": lines("P2.d1")}]})
+    with pytest.raises(EditError, match="Churn Analysis isn't on this version"):
+        await edit(llm, "delete the churn analysis bullet about pandas")
+    assert llm.seen == {}
+
+
 async def test_a_font_request_never_loads_or_changes_content():
     llm = Scripted({"about": "layout", "fill_page": True, "text_size": "larger"})
     result = await edit(llm, "increase the font size so the page is filled")

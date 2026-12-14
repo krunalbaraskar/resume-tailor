@@ -151,7 +151,12 @@ checks again (`status: "out_of_scope"`). A model failure is "couldn't interpret"
 **Check.** `pytest tests/integration/test_chat.py tests/unit/test_assistant.py
 tests/integration/test_grounding_guards.py`; live: `python evals/run_live_evals.py`, and
 `python scripts/stress_test.py --llm api` (off-topic, fabrication, injection, odd JDs, long JDs,
-retrieval and tailoring cases against a real model; writes a markdown report).
+retrieval and tailoring cases against a real model; writes a markdown report). For chat editing,
+`python scripts/edit_e2e.py --llm api` holds one 26-turn conversation: it builds a resume, then
+reorders and renames sections, edits bullets, skills and entry details, adds a summary and a
+Certifications section, applies facts the user states, refuses invented ones, and undoes a change.
+Each turn is checked against the saved version, not against the reply. Run either one inside the
+API image (it has pdflatex), as `docs/evals/stress-test.md` shows.
 
 ---
 

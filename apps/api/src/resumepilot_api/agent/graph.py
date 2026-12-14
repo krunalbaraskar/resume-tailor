@@ -246,8 +246,12 @@ async def assistant(state: ChatState, config: RunnableConfig) -> ChatState:
         explicit_version = requested_version is not None
         if intent.restore_source == "upload" and explicit_version:
             return {"canned": ("Choose either the original upload or a saved version to restore. Nothing was changed.", "clarify")}
+        # "Undo" / "go back" with no version: the one before the version on screen. Restoring the
+        # version on screen itself would change nothing.
+        on_screen = latest.version if latest is not None and any(draft.id == latest.id for draft in complete) else None
         source = (None if intent.restore_source == "upload" else
-                  next((draft for draft in complete if not explicit_version or draft.version == requested_version), None))
+                  next((draft for draft in complete if draft.version == requested_version), None) if explicit_version else
+                  next((draft for draft in complete if on_screen is None or draft.version < on_screen), None))
         if source is None:
             if base_upload and not explicit_version:
                 use_uploaded_source = True

@@ -60,6 +60,29 @@ class Achievement(ResumeModel):
     date: str = Field(default="", max_length=40)
 
 
+class ExtraItem(ResumeModel):
+    """One line of a section the candidate adds themselves (Certifications, Languages, ...)."""
+    title: str = Field(max_length=200)
+    detail: str = Field(default="", max_length=400)
+    date: str = Field(default="", max_length=40)
+
+
+class ExtraSection(ResumeModel):
+    title: str = Field(min_length=1, max_length=60)
+    items: list[ExtraItem] = Field(default_factory=list, max_length=12)
+
+
+# Sections every resume can have, in their default order. A custom section's key is "x:<title>".
+SECTION_KEYS = ("summary", "education", "experience", "projects", "skills", "achievements")
+DEFAULT_TITLES = {"summary": "Summary", "education": "Education", "experience": "Work Experience",
+                  "projects": "Projects", "skills": "Skills", "achievements": "Achievements"}
+
+
+def extra_key(section: "ExtraSection | str") -> str:
+    title = section if isinstance(section, str) else section.title
+    return "x:" + " ".join(title.split()).casefold()
+
+
 class Layout(ResumeModel):
     """How the document is typeset. Never content: changing it cannot add or drop a fact."""
     compact: bool = False  # 10pt body, used when a page limit needs it
@@ -80,3 +103,12 @@ class Resume(ResumeModel):
     emphasis: list[Skill] = Field(default_factory=list, max_length=20)
     # Kept with the content so a later edit doesn't undo a text size the user asked for.
     layout: Layout = Field(default_factory=Layout)
+    # What the candidate shapes in chat: a short summary, sections of their own, the order of the
+    # sections and their headings. All empty by default, which renders exactly as before.
+    summary: str = Field(default="", max_length=700)
+    extra_sections: list[ExtraSection] = Field(default_factory=list, max_length=6)
+    section_order: list[Annotated[str, Field(max_length=70)]] = Field(default_factory=list, max_length=16)
+    section_titles: dict[Annotated[str, Field(max_length=20)], Annotated[str, Field(min_length=1, max_length=60)]] = Field(
+        default_factory=dict, max_length=6)
+    # Skill groups whose order the candidate set: shown as listed, not with job keywords first.
+    ordered_skill_groups: list[Annotated[str, Field(max_length=60)]] = Field(default_factory=list, max_length=10)

@@ -33,7 +33,9 @@ class RequestIntent(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     task: Literal["tailor", "gap", "prep", "qa"]
-    edit: Literal["none", "fit", "remove", "rewrite", "rebuild", "restore"] = "none"
+    # "restructure": headings, order, entry details, skill groups, a summary, sections of their
+    # own and facts they state (services/resume_operations.py); "rewrite": bullet lines.
+    edit: Literal["none", "fit", "remove", "rewrite", "rebuild", "restore", "restructure"] = "none"
     target_pages: int | None = Field(default=None, ge=1, le=3)
     remove_ids: list[str] = Field(default_factory=list, max_length=40)
     remove_scope: Literal["one", "many", "section"] = "one"

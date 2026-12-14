@@ -225,6 +225,35 @@ trusted with (facts, metadata, LaTeX).
 **Live result.** On a real session with the Elip JD: 7 bullets reworded, 0 rejected after the
 PDF-spacing fix; an earlier run correctly rejected 3 rewrites whose numbers didn't match.
 
+### D6b. Any other change asked in chat: typed operations, every new word checked
+
+**Context.** A live multi-turn run (`scripts/edit_e2e.py`) showed the line editor could only
+choose and reword bullets. "Put projects above experience", "call it Experience", "rename the
+Data skills group", "my internship ended in Aug 2024", "add a Certifications section" and "add a
+summary" were all refused or misapplied, and "undo" restored the version already on screen.
+
+**Decision.** The assistant routes those requests as `change: "details"` (and any fact the user
+states about themselves as `new_claim`) to `services/resume_operations.py`. The model returns
+typed operations against ids (`set_field W2 dates`, `order_sections`, `rename_skill_group S2`,
+`add_section`, `set_summary`, ...), never a whole resume. Code applies them one by one:
+
+- New text in a summary, bullet or section item passes the same number / name / ownership
+  checks as a rewrite, against the candidate's files plus the resume.
+- A short field (name, title, dates, location) may only gain words found in that entry's own
+  material, so another entry's name or an invented month can't slip in.
+- Links and contact details must appear in their message or files.
+
+Anything that only the candidate's own recent messages support is accepted as **stated in
+chat**. It is shown in the reply, noted on the version, and appended to `stated-in-chat.md`
+among their uploads (`services/chat_facts.py`), so they can see it, delete it, and later builds
+read it. Asking the model to invent ("make up some metrics") is still declined.
+
+The resume model gained `summary`, `extra_sections`, `section_order`, `section_titles` and
+`ordered_skill_groups`. All are empty by default, which renders byte-for-byte as before, so saved
+versions still read back. The free-form builder can't set them. "Undo" with no version restores
+the one before the version on screen. The profile fills the header and education of builds only,
+so a detail changed in chat isn't overwritten by the next edit.
+
 ### D7. Retrieval: whole corpus when it fits, hybrid search when it doesn't
 
 **Context.** Users reported "it can't find my project". A candidate's corpus is small (a resume
