@@ -214,12 +214,14 @@ class NotAPosting(Model):
     """The assistant judges the saved job text to be something other than a job posting."""
 
     async def complete(self, **kwargs):
-        from resumepilot_api.adapters.fake_llm import fake_intent
-        from resumepilot_api.agent.prompts import ASSISTANT_SYSTEM
+        from resumepilot_api.adapters.fake_llm import fake_intent, fake_reply
+        from resumepilot_api.agent.prompts import ANSWER_SYSTEM, ASSISTANT_SYSTEM
         if kwargs["system"] == ASSISTANT_SYSTEM:
             decision = json.loads(fake_intent(kwargs["messages"][-1]["content"]))
             return json.dumps({**decision, "job_text": "not_a_job_posting"})
-        return await super().complete(**kwargs)
+        if kwargs["system"] == ANSWER_SYSTEM:
+            return await super().complete(**kwargs)
+        return fake_reply(kwargs["system"], kwargs["messages"][-1]["content"])  # the second look, the build
 
 
 def test_a_saved_text_that_is_not_a_job_posting_is_not_tailored_to(client, make_user, monkeypatch):
@@ -236,3 +238,18 @@ def test_a_saved_text_that_is_not_a_job_posting_is_not_tailored_to(client, make_
     # Questions about their own files don't need a job posting.
     answer = chat(client, user, sid, "Which of my projects used FastAPI?")
     assert "FastAPI" in text_of(answer) and answer[-1][1]["task_type"] == "qa"
+
+
+def test_a_posting_that_opens_with_the_company_pitch_is_still_tailored_to(client, make_user, monkeypatch):
+    """A small model judged a Stripe posting "not a job posting" from its opening "About Stripe"
+    paragraph. That verdict is checked again, on the whole posting, before anyone is refused."""
+    from resumepilot_api.agent.prompts import NOT_A_JOB_POSTING
+
+    model = NotAPosting([point(TRUE, "E1")])
+    monkeypatch.setattr(chat_router, "get_llm", lambda: model)
+    user = make_user()
+    jd = ("Who we are\nAbout Acme\n\n" + "Acme builds programmable infrastructure for businesses. " * 20
+          + "\n\nMinimum requirements\n\nA Bachelor's degree in computer science and experience with Python.")
+    sid = setup_session(client, user, jd=jd)
+    events = chat(client, user, sid, "Tailor my resume for this job")
+    assert text_of(events) != NOT_A_JOB_POSTING and "output" in [name for name, _ in events]

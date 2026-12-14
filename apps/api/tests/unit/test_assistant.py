@@ -11,6 +11,8 @@ from resumepilot_api.domain.resume import Resume
 from resumepilot_api.services.assistant import (
     Decision,
     decide,
+    is_not_a_posting,
+    job_excerpt,
     needs_job,
     question_back,
     refusal,
@@ -104,6 +106,32 @@ async def test_a_saved_text_that_is_not_a_job_posting_blocks_only_job_dependent_
     assert intent is not None and needs_job(intent)
     assert not needs_job(RequestIntent(task="qa"))
     assert not needs_job(RequestIntent(task="tailor", edit="rewrite"))
+
+
+STRIPE_LIKE = ("Who we are\nAbout Stripe\n\n" + "Stripe builds programmable financial infrastructure for businesses. " * 12
+               + "\n\nYour role\n\nSmall teams can impact how millions of businesses grow.\n\nMinimum requirements\n\n"
+               "A Bachelor's or Master's degree in computer science, obtained by summer 2027.\n\n"
+               "Experience with programming through side projects or classwork; we work in Java, Ruby and Go.\n\n"
+               "Pay and benefits\n\nStripe does not yet include pay ranges in every country.")
+
+
+def test_the_job_excerpt_shows_what_the_role_needs_not_only_the_company_pitch():
+    excerpt = job_excerpt(STRIPE_LIKE, 600)
+    assert len(excerpt) <= 600 and excerpt.startswith("Who we are / About Stripe: Stripe builds")
+    assert "Minimum requirements: A Bachelor's or Master's degree" in excerpt
+    assert job_excerpt("Backend developer. Python required.", 600) == "Backend developer. Python required."
+
+
+@pytest.mark.parametrize(("kind", "refused"), [("job_description", False), ("recipe", True), ("resume", True)])
+async def test_not_a_posting_is_only_said_after_a_focused_second_look(kind, refused):
+    model = Stub(json.dumps({"reason": "", "kind": kind}))
+    assert await is_not_a_posting(model, STRIPE_LIKE) is refused
+    assert model.calls[0]["system"] == prompts.JOB_CHECK_SYSTEM
+    assert "Minimum requirements" in json.loads(model.calls[0]["messages"][-1]["content"])["text"]
+
+
+async def test_a_failed_second_look_never_refuses_a_posting():
+    assert await is_not_a_posting(Stub("not json"), STRIPE_LIKE) is False
 
 
 @pytest.mark.parametrize("reply", ["banana", "", '{"action":"change_resume"}', '{"allowed":true}'])

@@ -19,7 +19,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from resumepilot_api.agent import prompts
-from resumepilot_api.ports.llm import LLMPort
+from resumepilot_api.ports.llm import LLMError, LLMPort
 from resumepilot_api.services.claims import unsupported_entities, unsupported_numbers
 from resumepilot_api.services.grounding import safe_source
 from resumepilot_api.services.intent import EditGoal, RequestIntent
@@ -29,7 +29,11 @@ from resumepilot_api.services.resume_editor import (
     mentioned,
     named_slots,
 )
-from resumepilot_api.services.structured import payload_size, structured_call
+from resumepilot_api.services.structured import (
+    StructuredOutputError,
+    payload_size,
+    structured_call,
+)
 from resumepilot_api.services.tailoring import parse_target_pages
 
 log = logging.getLogger(__name__)
@@ -64,6 +68,48 @@ class Decision(BaseModel):
     reply: str = ""
 
 
+# Words that say what a paragraph of a posting is about. Used only to choose which paragraphs a
+# small context shows; whether the text is a job posting is always the model's call.
+_POSTING_CUES = re.compile(
+    r"\b(?:requirements?|qualifications?|responsibilit\w*|experience|degree|role|position|candidates?|"
+    r"you(?:'ll| will| are| have)|we(?:'re| are) looking|apply|skills?|years?|hiring|team|salary|pay|"
+    r"internship|full[- ]time|part[- ]time|remote|on-?site|benefits)\b", re.IGNORECASE)
+
+
+def job_excerpt(jd: str, limit: int) -> str:
+    """The job text in `limit` characters, as a whole: its opening and then the paragraphs that
+    say most about the role, in their original order. The first 600 characters of a long posting
+    are often only the company's pitch ("About Stripe ..."), which a small model then judged not
+    to be a job posting at all."""
+    text = safe_source(jd)
+    flat = " ".join(text.split())
+    if len(flat) <= limit:
+        return flat
+    # A short line ("Minimum requirements", "Who we are") heads the text after it, not a paragraph.
+    paragraphs, heading = [], ""
+    for line in (" ".join(line.split()) for line in text.splitlines()):
+        if not line:
+            continue
+        if len(line) <= 40 and not line.endswith((".", ";", ",")):
+            heading = f"{heading} / {line}" if heading else line
+            continue
+        paragraphs.append(f"{heading}: {line}" if heading else line)
+        heading = ""
+    if not paragraphs:
+        return flat[:limit]
+    opening = paragraphs[0][:min(160, limit // 4)]
+    room = limit - len(opening)
+    ranked = sorted(range(1, len(paragraphs)), key=lambda i: (-len(_POSTING_CUES.findall(paragraphs[i])), i))
+    chosen: dict[int, str] = {}
+    for index in ranked:
+        piece = paragraphs[index][:240]
+        if len(piece) + 3 > room:
+            continue
+        chosen[index] = piece
+        room -= len(piece) + 3
+    return " … ".join([opening, *(chosen[i] for i in sorted(chosen))])
+
+
 def situation(
     catalog: Catalog, *, request: str, jd: str, page: dict | None, versions: list[int], uploaded: str | None,
     recent: list[str], excerpt: str = "", budget: int | None = None,
@@ -91,7 +137,7 @@ def situation(
         # Enough to know which job it is and whether it is a job posting at all: the full text is
         # read by the step that needs it, and a long one here makes a small model see every
         # message as being about the job.
-        "job": " ".join(safe_source(jd).split())[:600],
+        "job": job_excerpt(jd, 600),
     }
     if excerpt and not any(slot.on_resume for slot in catalog.slots.values()):
         result["files_excerpt"] = safe_source(excerpt)[:1500]
@@ -154,6 +200,32 @@ async def decide(llm: LLMPort, catalog: Catalog, payload: dict) -> Decision:
     log.info("assistant relevance=%s job_text=%s action=%s change=%s topic=%s entries=%s", decision.relevance,
              decision.job_text, decision.action, decision.change, decision.topic, decision.entries)
     return decision
+
+
+class JobCheck(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    reason: str = ""
+    kind: Literal["job_description", "resume", "recipe", "article", "code", "story", "other"]
+
+
+async def is_not_a_posting(llm: LLMPort, jd: str) -> bool:
+    """A second look before telling someone their job text isn't a job posting.
+
+    The assistant answers that alongside a dozen other fields from a short excerpt; a small local
+    model said a Stripe posting that opens with a page about the company was "not a job posting"
+    every time. This asks only that question, about a longer excerpt. If it can't be asked, the
+    text is treated as a posting: tailoring to an odd text is better than refusing a real one.
+    """
+    room = getattr(llm, "input_char_budget", None) or CLOUD_CONTEXT_CHARS
+    try:
+        check = await structured_call(llm, system=prompts.JOB_CHECK_SYSTEM,
+                                      payload={"text": job_excerpt(jd, max(600, min(3000, room - 2000)))},
+                                      model=JobCheck, max_tokens=150)
+    except (LLMError, StructuredOutputError) as exc:
+        log.warning("job text check failed, treating it as a posting: %s", exc)
+        return False
+    log.info("job_text_check kind=%s reason=%s", check.kind, check.reason[:160])
+    return check.kind != "job_description"
 
 
 def needs_job(intent: RequestIntent) -> bool:

@@ -41,6 +41,10 @@ class FakeLLM:
         if system == prompts.ASSISTANT_SYSTEM:
             return fake_intent(content)
         payload = json.loads(content) if content.lstrip().startswith("{") else {}
+        if system == prompts.JOB_CHECK_SYSTEM:
+            about_a_job = re.search(r"\b(?:job|role|requirements?|developer|engineer|experience|intern\w*|degree)\b",
+                                    payload.get("text", ""), re.IGNORECASE)
+            return json.dumps({"reason": "", "kind": "job_description" if about_a_job else "other"})
         if system == prompts.ANSWER_SYSTEM:
             return FakeLLM._answer(payload)
         if system == prompts.GAP_REQUIREMENTS_SYSTEM:

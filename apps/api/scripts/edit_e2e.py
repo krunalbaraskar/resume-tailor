@@ -200,6 +200,7 @@ STEPS = [
          all_of(changed, lambda s: None if s.resume.get("layout") != s.before.get("layout") else "layout not reverted")),
     Step("question", "Which bullets did you change in the last few edits?", answered),
     Step("one-page", "Make sure it fits on one page.", lambda s: None if s.outcome in ("tailor", "tailor_no_output") else s.outcome),
+    Step("rebuild", "Build my resume for this job", changed, note="a second build on the same job must work too"),
 ]
 
 
@@ -215,6 +216,7 @@ async def main() -> int:
     parser.add_argument("--only", help="comma-separated step ids to run after the build (default: all)")
     parser.add_argument("--report", type=Path)
     parser.add_argument("--json", type=Path)
+    parser.add_argument("--jd-file", type=Path, help="a job description to use instead of the built-in backend one")
     args = parser.parse_args()
     llm = select_llm(args.llm, get_llm(), get_local_llm())
     only = set(args.only.split(",")) if args.only else None
@@ -226,7 +228,8 @@ async def main() -> int:
             ("aarav_resume.tex", (HERE / "candidate_resume.tex").read_bytes(), "base"),
             ("project_notes.md", (HERE / "project_notes.md").read_bytes(), "context"),
         ])
-        session_id = await clone(template, JDS["backend"])
+        jd = args.jd_file.read_text(encoding="utf-8") if args.jd_file else JDS["backend"]
+        session_id = await clone(template, jd)
         for step in STEPS:
             if only and step.id != "build" and step.id not in only:
                 continue

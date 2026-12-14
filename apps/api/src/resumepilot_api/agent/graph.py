@@ -56,6 +56,7 @@ from resumepilot_api.services.answering import (
 from resumepilot_api.services.assistant import (
     MAX_MESSAGE_CHARS,
     decide,
+    is_not_a_posting,
     needs_job,
     question_back,
     refusal,
@@ -228,7 +229,8 @@ async def assistant(state: ChatState, config: RunnableConfig) -> ChatState:
         if decision.action == "ask" and decision.output != "something_else" and decision.relevance != "unrelated":
             return {"canned": (question_back(decision, payload, prompts.ASK_AGAIN), "clarify")}
         return {"canned": (refusal(decision), "refused")}
-    if jd.strip() and decision.job_text == "not_a_job_posting" and needs_job(intent):
+    if (jd.strip() and decision.job_text == "not_a_job_posting" and needs_job(intent)
+            and await is_not_a_posting(ctx.llm, jd)):
         # The model read the saved text and judged it isn't a job posting (a recipe, an article):
         # tailoring to it or comparing against it would produce confident nonsense.
         return {"canned": (prompts.NOT_A_JOB_POSTING, "clarify")}
