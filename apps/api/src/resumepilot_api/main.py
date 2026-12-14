@@ -10,6 +10,7 @@ from resumepilot_api.core.config import settings
 from resumepilot_api.core.db import SessionLocal
 from resumepilot_api.core.providers import api_provider_name, get_local_llm
 from resumepilot_api.core.ratelimit import limiter, rate_limit_handler
+from resumepilot_api.domain.latex_render import set_default_template
 from resumepilot_api.http.routers import auth, chat, files, llm, outputs, sessions
 
 # Our own INFO logs (scope decisions, context mode, rejected claims, rewrite reverts) are the
@@ -17,6 +18,10 @@ from resumepilot_api.http.routers import auth, chat, files, llm, outputs, sessio
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 for noisy in ("httpx", "httpcore", "google_genai", "sentence_transformers"):
     logging.getLogger(noisy).setLevel(logging.WARNING)
+
+if settings.default_template_path.strip():
+    # The style used for sessions without a LaTeX resume of their own (only its preamble).
+    set_default_template(settings.default_template_path.strip())
 
 app = FastAPI(title="Resume Tailor API")
 

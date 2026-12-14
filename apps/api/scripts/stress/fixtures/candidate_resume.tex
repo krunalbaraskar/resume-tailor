@@ -1,0 +1,96 @@
+% Synthetic candidate for stress tests. Not a real person.
+\documentclass[letterpaper,11pt]{article}
+
+\usepackage{latexsym}
+\usepackage[empty]{fullpage}
+\usepackage{titlesec}
+\usepackage{enumitem}
+\usepackage[hidelinks]{hyperref}
+\usepackage[english]{babel}
+\usepackage{tabularx}
+
+\addtolength{\oddsidemargin}{-0.5in}
+\addtolength{\evensidemargin}{-0.5in}
+\addtolength{\textwidth}{1in}
+\addtolength{\topmargin}{-0.8in}
+\addtolength{\textheight}{1.0in}
+\raggedright
+\setlength{\tabcolsep}{0in}
+\titleformat{\section}{\vspace{-8pt}\scshape\raggedright\large}{}{0em}{}[\titlerule\vspace{-5pt}]
+
+\newcommand{\resumeItem}[1]{\item\small{#1\vspace{-2pt}}}
+\newcommand{\resumeSubheading}[4]{\vspace{-1pt}\item
+  \begin{tabular*}{0.97\textwidth}[t]{l@{\extracolsep{\fill}}r}
+    \textbf{#1} & #2 \\
+    \textit{\small#3} & \textit{\small #4} \\
+  \end{tabular*}\vspace{-5pt}}
+\newcommand{\resumeProjectHeading}[2]{\vspace{-1pt}\item
+  \begin{tabular*}{0.97\textwidth}{l@{\extracolsep{\fill}}r}
+    \small#1 & #2 \\
+  \end{tabular*}\vspace{-5pt}}
+\newcommand{\resumeItemListStart}{\begin{itemize}[leftmargin=0.15in, itemsep=1pt]}
+\newcommand{\resumeItemListEnd}{\end{itemize}\vspace{-5pt}}
+\newcommand{\resumeSubHeadingListStart}{\begin{itemize}[leftmargin=0.15in, label={}]}
+\newcommand{\resumeSubHeadingListEnd}{\end{itemize}}
+
+\begin{document}
+
+\begin{center}
+    \textbf{\Large \scshape Aarav Mehta} \\ \vspace{2pt}
+    \small +91 90000 11111 $|$
+    \href{mailto:aarav.mehta@example.com}{\underline{aarav.mehta@example.com}} $|$
+    \href{https://www.linkedin.com/in/aarav-mehta-example/}{\underline{LinkedIn}} $|$
+    \href{https://github.com/aarav-mehta-example}{\underline{GitHub}}
+\end{center}
+
+\section{Education}
+\resumeSubHeadingListStart
+  \resumeSubheading{National Institute of Technology Trichy}{Tiruchirappalli, India}
+    {B.Tech in Computer Science and Engineering; CGPA: 8.71}{Aug 2021 -- May 2025}
+\resumeSubHeadingListEnd
+
+\section{Work Experience}
+\resumeSubHeadingListStart
+  \resumeSubheading{Finlytics Pvt Ltd}{Bengaluru, India}
+    {Backend Engineer Intern}{Jan 2025 -- Jun 2025}
+  \resumeItemListStart
+    \resumeItem{Built FastAPI services backed by PostgreSQL and Redis for a loan-underwriting platform used by 3 partner banks.}
+    \resumeItem{Reduced p95 API latency from 820 ms to 210 ms by adding Redis caching and rewriting two N+1 SQL queries.}
+    \resumeItem{Wrote a Celery ETL pipeline that ingests 1.2 million transaction rows per day into PostgreSQL.}
+    \resumeItem{Added 140 pytest tests and a GitHub Actions workflow that blocks merges below 85\% coverage.}
+  \resumeItemListEnd
+  \resumeSubheading{Northwind Labs}{Remote}
+    {Software Engineer Intern}{May 2024 -- Jul 2024}
+  \resumeItemListStart
+    \resumeItem{Built a React and TypeScript analytics dashboard used by 40 internal analysts.}
+    \resumeItem{Wrote Node.js REST endpoints for CSV exports and cut export time by 60\%.}
+  \resumeItemListEnd
+\resumeSubHeadingListEnd
+
+\section{Projects}
+\resumeSubHeadingListStart
+  \resumeProjectHeading{\textbf{PaperTrail} $|$ \emph{Python, FastAPI, pgvector, sentence-transformers}}{2024}
+  \resumeItemListStart
+    \resumeItem{Built semantic search over 50,000 research-paper abstracts using sentence-transformers embeddings stored in pgvector.}
+    \resumeItem{Combined vector and keyword search with reciprocal rank fusion, raising recall@10 from 0.61 to 0.83.}
+  \resumeItemListEnd
+  \resumeProjectHeading{\textbf{TinyKV} $|$ \emph{C++, LSM tree}}{2023}
+  \resumeItemListStart
+    \resumeItem{Implemented a log-structured merge-tree key-value store in C++ with a write-ahead log and compaction.}
+    \resumeItem{Sustained 180,000 writes per second in single-node benchmarks.}
+  \resumeItemListEnd
+\resumeSubHeadingListEnd
+
+\section{Skills}
+\begin{itemize}[leftmargin=0.15in,itemsep=0pt]
+  \item \textbf{Languages:} Python, C++, TypeScript, SQL
+  \item \textbf{Frameworks:} FastAPI, Django, React, Node.js, Celery
+  \item \textbf{Data \& Infra:} PostgreSQL, Redis, pgvector, Docker, Git, Linux, AWS (EC2, S3)
+\end{itemize}
+
+\section{Achievements}
+\begin{itemize}[leftmargin=0.15in,itemsep=1pt]
+  \item \textbf{Smart India Hackathon 2023:} Winner, software edition \hfill Dec 2023
+\end{itemize}
+
+\end{document}

@@ -4,8 +4,11 @@ import re
 
 from resumepilot_api.domain.entities import Section, TextChunk
 
-DEFAULT_CHUNK_WORDS = 300
-DEFAULT_OVERLAP_WORDS = 50
+# The embedding model (all-MiniLM-L6-v2) reads at most 256 tokens and silently ignores the rest.
+# Resume text runs 1.3-1.7 tokens per word, so a 300-word window left its last ~40% unembedded:
+# a fact there was invisible to vector search. 150 words stays inside the window.
+DEFAULT_CHUNK_WORDS = 150
+DEFAULT_OVERLAP_WORDS = 30
 
 _MD_HEADING = re.compile(r"^\s{0,3}#{1,6}\s+(?P<title>.+?)\s*#*\s*$")
 _UNDERLINE = re.compile(r"^\s*(?:={3,}|-{3,})\s*$")

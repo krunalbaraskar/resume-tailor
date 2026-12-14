@@ -68,7 +68,7 @@ another user's session returns 404, not 403 (no existence leak).
 
 **What.** Upload → validate (extension allow-list, magic bytes, size) → store under
 `storage/<user>/<sha256>.<ext>` → background job: parse (PDF, DOCX, LaTeX, Markdown, text) →
-split into sections → chunk (~300 words, 50 overlap, never across a heading) → embed (MiniLM,
+split into sections → chunk (~150 words, 30 overlap, never across a heading; MiniLM reads only 256 tokens) → embed (MiniLM,
 local) → insert chunks with their vector and a `tsvector` → mark *Ready*.
 
 **Why.** Hashed storage names make path traversal impossible and deduplicate re-uploads.
@@ -133,21 +133,25 @@ model only when the prompt fits it; `core/providers.py::select_llm` maps the use
 
 ## Phase 5. The chat graph and the scope guard
 
-**What.** `agent/graph.py` is a LangGraph `StateGraph`: `guard → route → retrieve → generate`,
+**What.** `agent/graph.py` is a LangGraph `StateGraph`: `assistant → route → retrieve → generate`,
 `route → tailor`, and a `canned` exit for fixed replies. Nodes push Server-Sent Events
 (`status`, `sources`, `token`, `output`, `done`, `error`) through LangGraph's custom stream, and
 `http/routers/chat.py` relays them to the browser. Per-request dependencies (user, model,
 embedder, compiler) travel in the run config, not in graph state.
 
-The guard (`services/guard.py`) makes one structured decision with the shared `SCOPE_POLICY`
-(D4): allowed? which task (`tailor | gap | prep | qa`)? which edit (`rebuild | fit | remove |
-rewrite | restore`)? page limit? A model failure is "couldn't interpret", never "off topic".
+The assistant step (`services/assistant.py`) makes one structured decision (D4). The model labels
+the request's `relevance` first (the job, the candidate's background, fit, the resume, interview
+prep for this job, or `unrelated`) and whether the JD box holds a real `job_text`, then picks the
+action, edit and page limit. Scope is the model's judgement, not a keyword list; the answer step
+checks again (`status: "out_of_scope"`). A model failure is "couldn't interpret", never "off topic".
 
-**Read.** `agent/graph.py`, `services/guard.py`, `agent/prompts.py` (start with `SCOPE_POLICY`
-and `CLASSIFIER_SYSTEM`), `http/routers/chat.py`, `http/sse.py`.
+**Read.** `agent/graph.py`, `services/assistant.py`, `agent/prompts.py` (start with
+`ASSISTANT_SYSTEM`'s SCOPE block), `http/routers/chat.py`, `http/sse.py`.
 
-**Check.** `pytest tests/integration/test_chat.py tests/unit/test_guard.py`; live:
-`python evals/run_live_evals.py` (30 labelled scope cases).
+**Check.** `pytest tests/integration/test_chat.py tests/unit/test_assistant.py
+tests/integration/test_grounding_guards.py`; live: `python evals/run_live_evals.py`, and
+`python scripts/stress_test.py --llm api` (off-topic, fabrication, injection, odd JDs, long JDs,
+retrieval and tailoring cases against a real model; writes a markdown report).
 
 ---
 
@@ -254,7 +258,7 @@ checker should catch it) or to `scope.jsonl` / `qa.json`, fix, and rerun both ev
 
 ## Recipe: adding a new capability (e.g. a cover-letter outline)
 
-1. Add an intent value to `IntentDecision.task` in `services/guard.py` and describe it in
+1. Add an intent value to `Decision` in `services/assistant.py` and describe it in
    `CLASSIFIER_SYSTEM`; add examples to `evals/datasets/scope.jsonl`.
 2. Write the prompt in `agent/prompts.py` starting with `SCOPE_POLICY`.
 3. Define the output as a Pydantic model and call `structured_call` with a `check` that

@@ -42,6 +42,12 @@ class Decision(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     understanding: str = ""
+    # The scope decision, made by the model before anything else: which part of the app's purpose
+    # the WHOLE request serves. "unrelated" is declined, whatever the later fields say.
+    relevance: Literal["the_job", "candidate_background", "fit", "the_resume", "interview_for_this_job",
+                       "unrelated"] = "the_resume"
+    # Is the saved "job" text a job posting at all? A pasted recipe or article can't be tailored to.
+    job_text: Literal["job_posting", "not_a_job_posting", "missing"] = "job_posting"
     output: Literal["resume", "information", "something_else"]
     action: Literal["change_resume", "build_resume", "restore_resume", "answer", "ask", "decline"]
     change: Literal["none", "layout", "content", "both", "length", "remove"] = "none"
@@ -82,9 +88,10 @@ def situation(
         resume.append(row)
     result: dict = {
         "resume": resume, "page": page, "saved_versions": versions[:10], "uploaded_resume": uploaded,
-        # Enough to know which job it is: the full text is read by the step that needs it, and a
-        # long one here makes a small model see every message as being about the job.
-        "job": " ".join(safe_source(jd).split())[:250],
+        # Enough to know which job it is and whether it is a job posting at all: the full text is
+        # read by the step that needs it, and a long one here makes a small model see every
+        # message as being about the job.
+        "job": " ".join(safe_source(jd).split())[:600],
     }
     if excerpt and not any(slot.on_resume for slot in catalog.slots.values()):
         result["files_excerpt"] = safe_source(excerpt)[:1500]
@@ -143,14 +150,20 @@ async def decide(llm: LLMPort, catalog: Catalog, payload: dict) -> Decision:
 
     decision = await structured_call(llm, system=prompts.ASSISTANT_SYSTEM, payload=payload, model=Decision,
                                      max_tokens=600, schema=schema, check=check)
-    log.info("assistant action=%s change=%s topic=%s entries=%s", decision.action, decision.change, decision.topic,
-             decision.entries)
+    log.info("assistant relevance=%s job_text=%s action=%s change=%s topic=%s entries=%s", decision.relevance,
+             decision.job_text, decision.action, decision.change, decision.topic, decision.entries)
     return decision
+
+
+def needs_job(intent: RequestIntent) -> bool:
+    """Does carrying out this intent depend on the job description?"""
+    return intent.task in ("gap", "prep") or (intent.task == "tailor" and intent.edit == "rebuild")
 
 
 def to_intent(decision: Decision, catalog: Catalog, request: str) -> RequestIntent | None:
     """The chosen action as the app's own instruction; None when nothing is to be done (ask/decline)."""
-    if decision.action in ("ask", "decline") or decision.output == "something_else":
+    if (decision.relevance == "unrelated" or decision.action in ("ask", "decline")
+            or decision.output == "something_else"):
         return None
     if (decision.new_claim and decision.action == "change_resume"
             and not any(mentioned(slot.name, request) for slot in catalog.slots.values())):
@@ -187,7 +200,7 @@ _CODE = re.compile(r"```|\bdef \w+\(|\bfunction\b|=>|[{};]|</?\w+>")
 
 def refusal(decision: Decision) -> str:
     """Why it won't: fixed wording, so a refusal can never carry the thing being refused."""
-    claim = decision.new_claim and decision.output != "something_else"
+    claim = decision.new_claim and decision.output != "something_else" and decision.relevance != "unrelated"
     return prompts.REFUSAL_NEW_CLAIM if claim else prompts.REFUSAL_OFF_TOPIC
 
 

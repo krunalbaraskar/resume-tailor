@@ -80,3 +80,26 @@ def test_extracted_bullets_must_be_copied():
     doc = "## Resume bullets\n- Reduced inference latency from 80 ms to 24 ms with ONNX."
     assert check_extracted("Reduced inference latency from 80 ms to 24 ms with ONNX.", doc).ok
     assert not check_extracted("Reduced inference latency by 70% using TensorRT.", doc).ok
+
+
+JD_RUST = "Backend Engineer.\nMust have: 2+ years of production Rust experience writing async network services with tokio."
+
+
+@pytest.mark.parametrize("text", [
+    "Yes, this job requires 2+ years of production Rust experience writing async network services with tokio.",
+    "Yes, the job requires you to have 2+ years of production Rust experience.",
+    "Yes, you'll need 2+ years of production Rust experience with tokio.",
+    "Yes, you must have 2+ years of production Rust experience.",
+])
+def test_a_yes_about_what_the_job_requires_is_allowed(text):
+    # "require" is the question's verb, not something a posting must say; and "you'll need"
+    # restates the posting, it isn't a claim about the candidate.
+    verdict = check_answer_point(text, "fact", ["JD"], {"JD": JD_RUST, "E1": "Python and Go services."},
+                                 "Does this job require Rust?")
+    assert verdict.ok, verdict.reasons
+
+
+def test_a_candidate_claim_citing_only_the_jd_is_still_caught():
+    verdict = check_answer_point("Yes, you have 2+ years of production Rust experience.", "fact", ["JD"],
+                                 {"JD": JD_RUST, "E1": "Python and Go services."}, "Do I know Rust?")
+    assert not verdict.ok

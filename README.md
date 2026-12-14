@@ -167,7 +167,7 @@ move them to Redis. Back up the `pgdata` and `apidata` volumes.
 ```
 apps/api/src/resumepilot_api/
   agent/        graph.py (LangGraph), prompts.py (every prompt)
-  services/     structured.py, guard.py, context.py, retrieval.py, grounded_answer.py, claims.py,
+  services/     structured.py, assistant.py, context.py, retrieval.py, grounded_answer.py, claims.py,
                 tailoring_inventory.py, source_extraction.py, role_tailoring.py, bullet_rewrite.py,
                 skill_gaps.py, answering.py (tailor flow, versions, page fit), ingestion.py, ...
   adapters/     gemini_llm.py, anthropic_llm.py, local_llm.py, fallback_llm.py, fake_llm.py,

@@ -25,7 +25,7 @@ from resumepilot_api.services.context_budget import fit_evidence
 from resumepilot_api.services.retrieval import retrieve
 
 CLOUD_CONTEXT_CHARS = 60_000  # ~15k tokens of sources: generous, still fast and cheap
-RETRIEVAL_TOP_K = 24
+RETRIEVAL_TOP_K = 40  # 150-word chunks: about as much text as 24 of the old 300-word ones
 
 
 @dataclass

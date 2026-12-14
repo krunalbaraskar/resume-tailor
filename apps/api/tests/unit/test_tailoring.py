@@ -1,13 +1,18 @@
 import json
+import re
 
 import pytest
 
 from resumepilot_api.domain.latex_render import (
+    BUILTIN_PREAMBLE,
+    BUILTIN_TEMPLATE,
     DEFAULT_PREAMBLE,
     esc,
+    load_default_preamble,
     render_tex,
     safe_url,
     split_preamble,
+    template_fallbacks,
 )
 from resumepilot_api.domain.resume import Project, Resume, SkillGroup
 from resumepilot_api.services.tailoring import (
@@ -74,6 +79,30 @@ def test_pdftex_only_lines_in_a_users_template_are_made_conditional():
 def test_incompatible_templates_fall_back_to_the_default_style():
     assert split_preamble(None) is DEFAULT_PREAMBLE
     assert split_preamble(r"\documentclass{article}\begin{document}x\end{document}") is DEFAULT_PREAMBLE
+
+
+def test_the_default_style_is_the_bundled_template_and_carries_no_ones_content():
+    """Sessions without a LaTeX resume get a polished style, never another person's resume."""
+    assert DEFAULT_PREAMBLE != BUILTIN_PREAMBLE
+    assert r"\usepackage[letterpaper,left=0.55in" in DEFAULT_PREAMBLE
+    assert r"\begin{document}" not in DEFAULT_PREAMBLE
+    body = render_tex(Resume()).split(r"\begin{document}", 1)[1]
+    assert not re.search(r"[\w.+-]+@[\w-]+\.\w", DEFAULT_PREAMBLE + body)  # no email address
+    assert r"\href" not in DEFAULT_PREAMBLE and "Resume" in body  # the empty header's placeholder only
+
+
+def test_an_unusable_default_template_falls_back_to_the_built_in_style(tmp_path):
+    broken = tmp_path / "broken.tex"
+    broken.write_text(r"\documentclass{article}\begin{document}\end{document}", encoding="utf-8")
+    assert load_default_preamble(broken) == BUILTIN_PREAMBLE
+    assert load_default_preamble(tmp_path / "missing.tex") == BUILTIN_PREAMBLE
+
+
+def test_template_fallbacks_try_theirs_then_the_default_then_built_in():
+    theirs = BUILTIN_PREAMBLE.replace("11pt", "10pt") + "\n\\begin{document}\n\\end{document}"
+    assert template_fallbacks(theirs) == [theirs, None, BUILTIN_TEMPLATE]
+    assert template_fallbacks(None) == [None, BUILTIN_TEMPLATE]
+    assert split_preamble(BUILTIN_TEMPLATE).strip() == BUILTIN_PREAMBLE.strip()
 
 
 # --- parsing ---------------------------------------------------------------------------

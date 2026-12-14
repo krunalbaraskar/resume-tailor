@@ -244,6 +244,27 @@ def test_fresh_build_selects_role_specific_projects_and_work_facts_instead_of_re
     engine.dispose()
 
 
+def test_fresh_build_without_a_latex_engine_saves_the_tex_instead_of_failing(client, make_user, monkeypatch):
+    # Role tailoring aims for one page by default; with no engine the page count can't be
+    # measured, which must not throw away the whole build.
+    model = EditorialModel()
+    monkeypatch.setattr(chat_router, "get_llm", lambda: model)
+    monkeypatch.setattr(chat_router, "get_compiler", lambda: None)
+    user = make_user()
+    sid, _original, _base_id, _source = create_source_session(client, user, "backend")
+    events = ask(client, user, sid)
+    assert not any(kind == "error" for kind, _ in events), events
+    output = output_event(events)
+    assert output["has_pdf"] is False and "no LaTeX engine" in " ".join(output["warnings"])
+    engine = create_engine(settings.database_url)
+    with Session(engine) as db:
+        row = db.get(Output, uuid.UUID(output["output_id"]))
+        result, tex, pdf = row.resume, row.tex, row.pdf
+    engine.dispose()
+    assert pdf is None and "Ada Example" in tex
+    assert [entry["name"] for entry in result["projects"]] == PROJECTS["backend"]
+
+
 def test_targeted_fit_remove_and_saved_restore_preserve_the_already_selected_subset(client, make_user, monkeypatch):
     model = EditorialModel()
     monkeypatch.setattr(chat_router, "get_llm", lambda: model)

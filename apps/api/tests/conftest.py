@@ -16,6 +16,9 @@ os.environ["COMPILER_PROVIDER"] = "fake"  # tests must not need LaTeX installed
 os.environ["RATE_LIMIT_ENABLED"] = "false"  # only test_rate_limit.py turns it on
 os.environ["QA_MAX_DISTANCE"] = "2.0"  # hash embeddings aren't meaningful; relevance tests set it
 os.environ["GUARD_BLOCKLIST_EXTRA"] = ""
+# A developer's .env.clerk switches the app to Clerk; tests sign in with local accounts and
+# test_clerk_auth.py turns Clerk on for itself.
+os.environ["AUTH_PROVIDER"] = "legacy"
 os.environ["STORAGE_DIR"] = tempfile.mkdtemp(prefix="resumepilot-test-storage-")
 
 import pytest

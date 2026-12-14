@@ -56,6 +56,7 @@ from resumepilot_api.services.answering import (
 from resumepilot_api.services.assistant import (
     MAX_MESSAGE_CHARS,
     decide,
+    needs_job,
     question_back,
     refusal,
     situation,
@@ -224,9 +225,13 @@ async def assistant(state: ChatState, config: RunnableConfig) -> ChatState:
         return {"canned": (prompts.SCOPE_UNAVAILABLE, "refused")}
     intent = to_intent(decision, catalog, question)
     if intent is None:
-        if decision.action == "ask" and decision.output != "something_else":
+        if decision.action == "ask" and decision.output != "something_else" and decision.relevance != "unrelated":
             return {"canned": (question_back(decision, payload, prompts.ASK_AGAIN), "clarify")}
         return {"canned": (refusal(decision), "refused")}
+    if jd.strip() and decision.job_text == "not_a_job_posting" and needs_job(intent):
+        # The model read the saved text and judged it isn't a job posting (a recipe, an article):
+        # tailoring to it or comparing against it would produce confident nonsense.
+        return {"canned": (prompts.NOT_A_JOB_POSTING, "clarify")}
     use_uploaded_source = False
     if intent.edit == "restore":
         # A model may nominate any visible version number. Honor it only when the user
@@ -298,11 +303,12 @@ async def retrieve_evidence(state: ChatState, config: RunnableConfig) -> ChatSta
         return {"evidence": []}
     query = state["question"] if task == "qa" else f"{state['question']}\n{(jd or '')[:1500]}"
     history_chars = sum(len(m["content"]) for m in state.get("history", []))
+    budget = getattr(ctx.llm, "input_char_budget", None)  # small for local models
     async with SessionLocal() as db:
         gathered = await gather_context(
             db, ctx.embedder, user_id=ctx.user_id, session_id=ctx.session_id, query=query,
-            budget_chars=getattr(ctx.llm, "input_char_budget", None),  # small for local models
-            reserved_chars=len(prompts.truncate_jd(jd)) + CHAT_PROMPT_OVERHEAD + history_chars,
+            budget_chars=budget,
+            reserved_chars=len(prompts.truncate_jd(jd, prompts.jd_limit(budget))) + CHAT_PROMPT_OVERHEAD + history_chars,
         )
     evidence = gathered.evidence
     log.info("context mode=%s chunks=%d/%d", gathered.mode, len(evidence), gathered.total_chunks)
@@ -353,7 +359,7 @@ async def generate(state: ChatState, config: RunnableConfig) -> ChatState:
             _emit("status", {"stage": "verify"})
             log.info("answer task=%s status=%s kept=%d rejected=%d", task, result.status,
                      len(result.kept), len(result.rejected))
-            if result.status == "unverified":
+            if result.status in ("unverified", "out_of_scope"):
                 # Saved as "refused" so a withheld answer never becomes context for later turns.
                 return {"canned": (result.text, "refused")}
             answer = result.text

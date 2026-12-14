@@ -11,11 +11,13 @@ from resumepilot_api.domain.resume import Resume
 from resumepilot_api.services.assistant import (
     Decision,
     decide,
+    needs_job,
     question_back,
     refusal,
     situation,
     to_intent,
 )
+from resumepilot_api.services.intent import RequestIntent
 from resumepilot_api.services.resume_editor import build_catalog, mentioned
 from resumepilot_api.services.structured import StructuredOutputError
 from resumepilot_api.services.tailoring_inventory import SourceDocument, build_inventory
@@ -84,8 +86,24 @@ async def test_reasoning_fields_are_required_so_a_small_model_cannot_skip_them()
     llm = Schema(decision_reply())
     await decide(llm, catalog(), view("increase the font size"))
     schema = llm.calls[0]["json_schema"]
-    assert schema["required"][:3] == ["understanding", "output", "action"]
+    # The scope decision is made right after reading the request, before choosing an action.
+    assert schema["required"][:5] == ["understanding", "relevance", "job_text", "output", "action"]
     assert set(schema["required"]) == set(schema["properties"])
+
+
+async def test_an_unrelated_request_is_declined_whatever_the_action_says():
+    decision = await decide(Stub(decision_reply(task="qa", relevance="unrelated")), catalog(), view("who is the CEO"))
+    assert to_intent(decision, catalog(), "who is the CEO") is None
+    assert refusal(decision) == prompts.REFUSAL_OFF_TOPIC
+
+
+async def test_a_saved_text_that_is_not_a_job_posting_blocks_only_job_dependent_work():
+    decision = await decide(Stub(decision_reply(task="tailor", edit="rebuild", job_text="not_a_job_posting")),
+                            catalog(), view("tailor my resume"))
+    intent = to_intent(decision, catalog(), "tailor my resume")
+    assert intent is not None and needs_job(intent)
+    assert not needs_job(RequestIntent(task="qa"))
+    assert not needs_job(RequestIntent(task="tailor", edit="rewrite"))
 
 
 @pytest.mark.parametrize("reply", ["banana", "", '{"action":"change_resume"}', '{"allowed":true}'])

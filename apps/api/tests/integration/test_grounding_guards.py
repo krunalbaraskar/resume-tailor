@@ -185,3 +185,54 @@ def test_concurrent_tailoring_allocates_distinct_versions(client, make_user, mon
     with ThreadPoolExecutor(max_workers=2) as pool:
         results = list(pool.map(lambda _: output_event(tailor(client, user, sid)), range(2)))
     assert sorted(result["version"] for result in results) == [1, 2]
+
+
+class Scoped(Model):
+    """The assistant lets the message through; the answer model judges it out of scope."""
+
+    async def complete(self, **kwargs):
+        from resumepilot_api.agent.prompts import ANSWER_SYSTEM
+        if kwargs["system"] == ANSWER_SYSTEM:
+            self.streamed = True
+            return json.dumps({"status": "out_of_scope", "points": []})
+        return await super().complete(**kwargs)
+
+
+def test_the_answer_model_can_decline_what_the_assistant_let_through(client, make_user, monkeypatch):
+    from resumepilot_api.agent.prompts import REFUSAL_OFF_TOPIC
+
+    model = Scoped([])
+    monkeypatch.setattr(chat_router, "get_llm", lambda: model)
+    user = make_user()
+    sid = setup_session(client, user)
+    events = chat(client, user, sid, "Who is the CEO of the company and what is their net worth?")
+    assert model.streamed and text_of(events) == REFUSAL_OFF_TOPIC
+    assert events[-1][1]["task_type"] == "refused"  # never becomes context for later turns
+
+
+class NotAPosting(Model):
+    """The assistant judges the saved job text to be something other than a job posting."""
+
+    async def complete(self, **kwargs):
+        from resumepilot_api.adapters.fake_llm import fake_intent
+        from resumepilot_api.agent.prompts import ASSISTANT_SYSTEM
+        if kwargs["system"] == ASSISTANT_SYSTEM:
+            decision = json.loads(fake_intent(kwargs["messages"][-1]["content"]))
+            return json.dumps({**decision, "job_text": "not_a_job_posting"})
+        return await super().complete(**kwargs)
+
+
+def test_a_saved_text_that_is_not_a_job_posting_is_not_tailored_to(client, make_user, monkeypatch):
+    from resumepilot_api.agent.prompts import NOT_A_JOB_POSTING
+
+    model = NotAPosting([point(TRUE, "E1")])
+    monkeypatch.setattr(chat_router, "get_llm", lambda: model)
+    user = make_user()
+    sid = setup_session(client, user, jd="Boil 400 g spaghetti. Fry the garlic in butter. Add cream.")
+    events = chat(client, user, sid, "Tailor my resume for this job")
+    assert text_of(events) == NOT_A_JOB_POSTING and "output" not in [name for name, _ in events]
+    gap = chat(client, user, sid, "What skills am I missing for this role?")
+    assert text_of(gap) == NOT_A_JOB_POSTING
+    # Questions about their own files don't need a job posting.
+    answer = chat(client, user, sid, "Which of my projects used FastAPI?")
+    assert "FastAPI" in text_of(answer) and answer[-1][1]["task_type"] == "qa"

@@ -4,10 +4,14 @@ Safety: every value coming from the model or the user's files goes through `esc(
 `safe_url()`, so it can only ever be text, never LaTeX commands.
 """
 
+import logging
 import re
 import unicodedata
+from pathlib import Path
 
 from resumepilot_api.domain.resume import Achievement, Layout, Resume
+
+log = logging.getLogger(__name__)
 
 # The macros our body uses. A user template must define all of them to be reused.
 REQUIRED_MACROS = (
@@ -20,7 +24,9 @@ REQUIRED_MACROS = (
     r"\resumeSubHeadingListEnd",
 )
 
-DEFAULT_PREAMBLE = r"""\documentclass[letterpaper,11pt]{article}
+# The last-resort style, kept in code so a PDF can always be built: used when the default style
+# below fails to compile.
+BUILTIN_PREAMBLE = r"""\documentclass[letterpaper,11pt]{article}
 
 \usepackage{latexsym}
 \usepackage[empty]{fullpage}
@@ -174,13 +180,60 @@ def _engine_safe(preamble: str) -> str:
     return _GLYPH_FLAG.sub(r"\\ifdefined\\pdfgentounicode\\pdfgentounicode=1\\fi", preamble)
 
 
-def split_preamble(base_tex: str | None) -> str:
-    """The user's template up to \\begin{document}, if it defines our macros; else ours."""
-    if base_tex and r"\begin{document}" in base_tex:
-        preamble = base_tex.split(r"\begin{document}", 1)[0]
+def _usable_preamble(tex: str | None) -> str | None:
+    """A template's preamble, if it is a LaTeX document that defines every macro our body uses."""
+    if tex and r"\begin{document}" in tex:
+        preamble = tex.split(r"\begin{document}", 1)[0]
         if r"\documentclass" in preamble and all(m in preamble for m in REQUIRED_MACROS):
             return _engine_safe(preamble.rstrip()) + "\n"
-    return DEFAULT_PREAMBLE
+    return None
+
+
+# A complete document in the built-in style: pass it as a template to force that style.
+BUILTIN_TEMPLATE = BUILTIN_PREAMBLE + "\n\\begin{document}\n\\end{document}\n"
+_BUNDLED_TEMPLATE = Path(__file__).resolve().parent.parent / "assets" / "default_template.tex"
+
+
+def load_default_preamble(path: str | Path | None = None) -> str:
+    """The style for a session without a LaTeX resume of its own (nothing uploaded, or a PDF).
+
+    Only the preamble of the file is read, so the default can never put anyone's content on a
+    resume. A file that is missing or doesn't define our macros falls back to the built-in style.
+    """
+    source = Path(path) if path else _BUNDLED_TEMPLATE
+    try:
+        preamble = _usable_preamble(source.read_text(encoding="utf-8-sig"))
+    except OSError:
+        preamble = None
+    if preamble is None:
+        log.warning("Default resume template %s is unusable; using the built-in style", source)
+    return preamble or BUILTIN_PREAMBLE
+
+
+DEFAULT_PREAMBLE = load_default_preamble()
+
+
+def set_default_template(path: str | Path | None) -> None:
+    """Use another file's style as the default (settings.default_template_path, set at startup)."""
+    global DEFAULT_PREAMBLE
+    DEFAULT_PREAMBLE = load_default_preamble(path)
+
+
+def split_preamble(base_tex: str | None) -> str:
+    """The user's template up to \\begin{document}, if it defines our macros; else the default."""
+    return _usable_preamble(base_tex) or DEFAULT_PREAMBLE
+
+
+def template_fallbacks(base_tex: str | None) -> list[str | None]:
+    """Templates to try in order when a PDF won't compile: theirs, the default style, built-in.
+    None means the default style. Styles that are the same preamble are tried once."""
+    chain, seen = [], set()
+    for template in (base_tex, None, BUILTIN_TEMPLATE):
+        preamble = split_preamble(template)
+        if preamble not in seen:
+            seen.add(preamble)
+            chain.append(template)
+    return chain
 
 
 # Compound technology names whose first word is another technology: "React" must not be bolded

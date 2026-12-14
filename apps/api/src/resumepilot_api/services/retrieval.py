@@ -55,7 +55,7 @@ async def retrieve(
     distance = Chunk.embedding.cosine_distance(query_vec)
     vec_rows = (
         await db.execute(
-            select(Chunk.id, distance).where(*owned).order_by(distance).limit(CANDIDATES_PER_SEARCH)
+            select(Chunk.id, distance).where(*owned).order_by(distance).limit(max(CANDIDATES_PER_SEARCH, top_k))
         )
     ).all()
     vec_ids = [row[0] for row in vec_rows]
@@ -72,7 +72,7 @@ async def retrieve(
                     select(Chunk.id)
                     .where(*owned, Chunk.tsv.op("@@")(tsq))
                     .order_by(func.ts_rank_cd(Chunk.tsv, tsq).desc())
-                    .limit(CANDIDATES_PER_SEARCH)
+                    .limit(max(CANDIDATES_PER_SEARCH, top_k))
                 )
             ).all()
         )

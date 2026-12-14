@@ -49,22 +49,22 @@ class AnswerPoint(BaseModel):
 class GroundedAnswer(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
-    status: Literal["answered", "not_in_sources"]
+    status: Literal["answered", "not_in_sources", "out_of_scope"]
     points: list[AnswerPoint] = Field(default_factory=list, max_length=10)
 
 
 @dataclass
 class VerifiedAnswer:
     text: str
-    status: str  # answered | not_in_sources | unverified
+    status: str  # answered | not_in_sources | unverified | out_of_scope
     kept: list[AnswerPoint] = field(default_factory=list)
     rejected: list[tuple[AnswerPoint, list[str]]] = field(default_factory=list)
 
 
-def source_map(jd: str | None, evidence: list[Evidence]) -> dict[str, str]:
+def source_map(jd: str | None, evidence: list[Evidence], jd_chars: int = prompts.MAX_JD_PROMPT_CHARS) -> dict[str, str]:
     sources = {f"E{i}": safe_source(e.content) for i, e in enumerate(evidence, 1)}
     if jd and jd.strip():
-        sources["JD"] = prompts.truncate_jd(jd)
+        sources["JD"] = prompts.truncate_jd(jd, jd_chars)
     return sources
 
 
@@ -111,7 +111,7 @@ async def answer_question(
     llm: LLMPort, *, task: str, question: str, jd: str | None,
     evidence: list[Evidence], history: list[LLMMessage] | None = None,
 ) -> VerifiedAnswer:
-    sources = source_map(jd, evidence)
+    sources = source_map(jd, evidence, prompts.jd_limit(getattr(llm, "input_char_budget", None)))
     payload = {
         "task": task,
         "question": question,
@@ -143,6 +143,10 @@ async def answer_question(
     except ValueError:  # StructuredOutputError: nothing verifiable even after the retry
         log.info("answer_withheld task=%s reason=unverifiable", task)
         return VerifiedAnswer(prompts.UNVERIFIED_ANSWER, "unverified")
+    if result.status == "out_of_scope":
+        # The second model to read the request also judged it outside the app's purpose.
+        log.info("answer_out_of_scope task=%s", task)
+        return VerifiedAnswer(prompts.REFUSAL_OFF_TOPIC, "out_of_scope")
     if result.status == "not_in_sources" or not result.points:
         return VerifiedAnswer(prompts.NOT_IN_SOURCES, "not_in_sources")
     kept, rejected = verify(result, sources, question)

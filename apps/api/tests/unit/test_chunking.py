@@ -1,6 +1,10 @@
 import pytest
 
-from resumepilot_api.domain.chunking import chunk_sections, split_plain_sections
+from resumepilot_api.domain.chunking import (
+    DEFAULT_CHUNK_WORDS,
+    chunk_sections,
+    split_plain_sections,
+)
 from resumepilot_api.domain.entities import Section
 
 
@@ -20,19 +24,29 @@ def test_short_section_is_one_chunk():
 
 
 def test_exactly_chunk_size_is_one_chunk_and_one_more_word_makes_two():
-    assert len(chunk_sections([Section(None, words(300))])) == 1
-    assert len(chunk_sections([Section(None, words(301))])) == 2
+    assert len(chunk_sections([Section(None, words(DEFAULT_CHUNK_WORDS))])) == 1
+    assert len(chunk_sections([Section(None, words(DEFAULT_CHUNK_WORDS + 1))])) == 2
 
 
-def test_windows_are_300_words_with_50_word_overlap():
-    chunks = chunk_sections([Section(None, words(700))])
-    assert len(chunks) == 3  # windows start at word 0, 250, 500
+def test_windows_are_150_words_with_30_word_overlap():
+    chunks = chunk_sections([Section(None, words(390))])
+    assert len(chunks) == 3  # windows start at word 0, 120, 240
     parts = [c.content.split() for c in chunks]
-    assert len(parts[0]) == 300 and len(parts[1]) == 300 and len(parts[2]) == 200
-    assert parts[0][-50:] == parts[1][:50]  # overlap
-    assert parts[1][-50:] == parts[2][:50]
+    assert len(parts[0]) == 150 and len(parts[1]) == 150 and len(parts[2]) == 150
+    assert parts[0][-30:] == parts[1][:30]  # overlap
+    assert parts[1][-30:] == parts[2][:30]
     covered = {w for p in parts for w in p}
-    assert covered == set(words(700).split())  # nothing lost
+    assert covered == set(words(390).split())  # nothing lost
+
+
+def test_a_window_fits_the_embedding_models_256_token_input():
+    """A chunk longer than the embedder's input is embedded without its end (invisible to search)."""
+    tech = ("Reduced p95 latency from 820 ms to 210 ms with Redis caching, FastAPI, PostgreSQL 16, "
+            "pgvector HNSW indexes and Celery ETL (1.2M rows/day); ")
+    text = " ".join(tech.split() * 40)
+    chunk = chunk_sections([Section(None, text)])[0].content
+    # Word-piece tokenizers split numbers, units and punctuation: allow 1.7 tokens per word.
+    assert len(chunk.split()) * 1.7 <= 256
 
 
 def test_chunks_never_cross_section_boundaries():
@@ -45,7 +59,7 @@ def test_chunks_never_cross_section_boundaries():
 
 def test_metadata_and_sequential_index():
     sections = [
-        Section("Experience", words(500, "a"), page_num=1),
+        Section("Experience", words(250, "a"), page_num=1),
         Section("Projects", words(10, "b"), page_num=2),
     ]
     chunks = chunk_sections(sections)

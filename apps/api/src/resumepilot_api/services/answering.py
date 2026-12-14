@@ -24,9 +24,8 @@ from resumepilot_api.adapters.orm import (
 from resumepilot_api.agent import prompts
 from resumepilot_api.core.db import SessionLocal
 from resumepilot_api.domain.latex_render import (
-    DEFAULT_PREAMBLE,
     render_tex,
-    split_preamble,
+    template_fallbacks,
 )
 from resumepilot_api.domain.resume import Layout, Resume, SkillGroup
 from resumepilot_api.domain.saved_resume import SavedResumeError, output_resume
@@ -431,9 +430,11 @@ async def tailor_events(
             return pages
         except CompileError:
             log.warning("A candidate layout did not compile", exc_info=True)
-            if edit_template is None:
+            chain = template_fallbacks(base_tex)
+            position = chain.index(edit_template) if edit_template in chain else len(chain) - 1
+            if position + 1 >= len(chain):
                 return None
-            edit_template = None
+            edit_template = chain[position + 1]
             return await measure(candidate)
 
     try:
@@ -577,15 +578,17 @@ async def tailor_events(
             pdf = await compiler.compile(tex)
         except CompileError:
             log.exception("LaTeX compile failed")
-            if split_preamble(base_tex) is not DEFAULT_PREAMBLE:
-                # The user's own template may be the problem: retry with the built-in style.
+            # The template may be the problem: their own, then the default style, then built-in.
+            for fallback in template_fallbacks(base_tex)[1:]:
                 try:
-                    template = None
+                    template = fallback
                     tex = render_tex(final, template)
                     pdf = await compiler.compile(tex)
-                    warnings.append("Your template failed to compile, so the default style was used.")
+                    warnings.append("Your template failed to compile, so the default style was used." if base_tex
+                                    else "The default style failed to compile, so a basic style was used.")
+                    break
                 except CompileError:
-                    log.exception("LaTeX compile failed with default template too")
+                    log.exception("LaTeX compile failed with a fallback template too")
             if pdf is None:
                 warnings.append("The PDF could not be built. The .tex source was saved.")
 
@@ -610,9 +613,14 @@ async def tailor_events(
         except CompileError:
             log.warning("Compact layout compilation failed; retaining the original layout")
     if target_pages and pages is None:
-        yield "error", {"message": "I couldn't build and measure a PDF for the requested page limit. "
-                                  "Your previous version is unchanged. Please check the PDF compiler and try again."}
-        return
+        if compiler is not None and page_limit_requested:
+            yield "error", {"message": "I couldn't build and measure a PDF for the requested page limit. "
+                                      "Your previous version is unchanged. Please check the PDF compiler and try again."}
+            return
+        # No LaTeX engine (or a build's own one-page default that couldn't be measured): the .tex
+        # is still saved, with the warning already added above, rather than losing the whole build.
+        if page_limit_requested:
+            warnings.append("The page count couldn't be checked because no PDF was built.")
     if pages is not None and compiler is not None and target_pages:
         removed: list[str] = []
         if pages > target_pages:

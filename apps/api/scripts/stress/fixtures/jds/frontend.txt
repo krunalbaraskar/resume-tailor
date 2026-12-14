@@ -1,0 +1,16 @@
+Frontend Engineer - Brightly Health
+Location: Remote (India)
+
+You will build the patient-facing web app used by 300,000 people each month.
+
+Responsibilities
+- Build accessible user interfaces in React and TypeScript with Next.js.
+- Manage client state with Redux Toolkit or React Query.
+- Write unit tests with Jest and React Testing Library and end-to-end tests with Playwright.
+- Work with designers in Figma to ship pixel-accurate components.
+
+Requirements
+- 1+ years of professional React and TypeScript.
+- Experience consuming REST APIs.
+- Understanding of web accessibility (WCAG 2.1).
+- Nice to have: Next.js server components, Storybook.

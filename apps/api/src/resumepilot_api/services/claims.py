@@ -75,7 +75,7 @@ not no nor ever never don doesn didn isn aren wasn weren
 # Stemmed forms (see _stem): "projects" -> "project", "listed" -> "list".
 _META = _words("""
 file document upload source mention show list include contain describe state say
-note requir ask role job posting description candidate evidence based cited section
+note requir require need want expect ask role job posting description candidate evidence based cited section
 project skill under profile tool language experience background
 """)
 _GENERIC_VERBS = _words("have built build use work worked made make done know")
@@ -95,6 +95,10 @@ _NEGATION = re.compile(r"\b(?:not|no|never|without|none|neither|nor|n't)\b|n't\b
 _ABOUT_FILES = re.compile(
     r"\byour (?:files|resume|documents|uploads|background|experience|skills)\b|"
     r"\byou (?:have not|haven't|don't|do not|never)\b", re.IGNORECASE)
+_ADDRESSED_BY_JOB = re.compile(
+    r"\b(?:requires?|wants?|expects?|asks?|needs?)\s+you\b|"
+    r"\byou(?:'ll|'d|\s+will|\s+would|\s+must|\s+need|\s+should|\s+are\s+expected|\s+are\s+required)\b",
+    re.IGNORECASE)
 # Wording that talks ABOUT a skill without claiming it ("rather than C++", "C++ is missing").
 _CONTRAST = re.compile(r"\b(?:rather than|instead of|lacks?|lacking|missing|absent|gap|not yet)\b",
                        re.IGNORECASE)
@@ -226,7 +230,10 @@ def check_answer_point(
         asked = {w for w in content_words(question) if w not in _META and w not in _GENERIC_VERBS}
         if asked and len(asked & content_words(support)) / len(asked) < 0.6:
             reasons.append(f"a 'yes' the cited sources don't establish (missing: {sorted(asked - content_words(support))})")
-    about_candidate = re.search(r"\byou(?:'ve|'re)?\b|\byour\b", text, re.IGNORECASE)
+    # "The job requires you to…", "you'll need…", "you must have…" restate the posting; they are
+    # not claims about what the candidate has done.
+    about_job = _ADDRESSED_BY_JOB.sub(" ", text)
+    about_candidate = re.search(r"\byou(?:'ve|'re)?\b|\byour\b", about_job, re.IGNORECASE)
     if kind == "fact" and about_candidate and not _NEGATION.search(text) and cited == ["JD"]:
         reasons.append("a claim about the candidate cites only the job description")
     return Verdict(not reasons, reasons)

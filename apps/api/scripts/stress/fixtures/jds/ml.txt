@@ -1,0 +1,16 @@
+Machine Learning Engineer, Search - Lumen AI
+Location: Hyderabad, India
+
+We build retrieval-augmented generation (RAG) for enterprise documents.
+
+You will
+- Build embedding pipelines and vector search with pgvector or FAISS.
+- Evaluate retrieval quality (recall@k, MRR) and LLM answer faithfulness.
+- Fine-tune transformer models in PyTorch.
+- Serve models behind FastAPI and deploy with Docker.
+
+Requirements
+- Strong Python.
+- Hands-on experience with embeddings and semantic search.
+- PyTorch model training experience.
+- Bonus: LangChain or LangGraph, experience evaluating LLM outputs.

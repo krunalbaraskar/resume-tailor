@@ -194,6 +194,26 @@ async def _remove_bytes_if_unused(db: AsyncSession, record: UploadedFile) -> Non
         await asyncio.to_thread(path.unlink, True)  # missing_ok=True
 
 
+def embedding_text(section_name: str | None, content: str) -> str:
+    """What the vector represents: the chunk with its heading, so a short line under "Skills" or
+    "HarborWatch" carries what it is about. The stored content (shown and cited) stays as written."""
+    return f"{section_name}: {content}" if section_name else content
+
+
+async def embed_file(record: UploadedFile):
+    """Parse, chunk and embed one stored upload. Raises ParseError when it has no text."""
+    path = storage_path(record.user_id, record.content_hash, record.file_type)
+    data = await asyncio.to_thread(path.read_bytes)
+    sections = await asyncio.to_thread(parse_file, data, record.file_type)
+    chunks = chunk_sections(sections)
+    if not chunks:
+        raise ParseError("No text could be extracted from this file.")
+    texts = [c.content.replace("\x00", "") for c in chunks]  # Postgres rejects NUL
+    vectors = await get_embedder().embed_many(
+        [embedding_text(c.section_name, text) for c, text in zip(chunks, texts, strict=True)])
+    return chunks, texts, vectors
+
+
 async def process_file(file_id: uuid.UUID) -> None:
     """Background job: read -> parse -> chunk -> embed -> save chunks -> mark ready.
 
@@ -205,16 +225,7 @@ async def process_file(file_id: uuid.UUID) -> None:
         if record is None:  # deleted before processing started
             return
         try:
-            path = storage_path(record.user_id, record.content_hash, record.file_type)
-            data = await asyncio.to_thread(path.read_bytes)
-            sections = await asyncio.to_thread(parse_file, data, record.file_type)
-            chunks = chunk_sections(sections)
-            if not chunks:
-                raise ParseError("No text could be extracted from this file.")
-
-            texts = [c.content.replace("\x00", "") for c in chunks]  # Postgres rejects NUL
-            vectors = await get_embedder().embed_many(texts)
-
+            chunks, texts, vectors = await embed_file(record)
             db.add_all(
                 Chunk(
                     file_id=record.id,

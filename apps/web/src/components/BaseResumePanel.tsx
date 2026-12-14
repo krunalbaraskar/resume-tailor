@@ -111,8 +111,8 @@ export default function BaseResumePanel({
         </div>
       )}
       <p className="hint">
-        The new resume is built on top of this one. A LaTeX file also gives your resume its exact style.
-        It is searchable like your other files.
+        The new resume is built on top of this one. A LaTeX file also gives your resume its exact style;
+        without one, a clean default style is used. It is searchable like your other files.
       </p>
       {error && <p className="error" role="alert">{error}</p>}
     </div>

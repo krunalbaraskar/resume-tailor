@@ -81,6 +81,9 @@ class Settings(BaseSettings):
     compiler_provider: Literal["auto", "pdflatex", "tectonic", "fake", "none"] = "auto"  # auto | pdflatex | tectonic | fake | none
     pdflatex_path: str = ""  # leave empty to find "pdflatex" on PATH
     tectonic_path: str = ""  # leave empty to find "tectonic" on PATH
+    # The LaTeX style for sessions without a .tex resume of their own. Empty = the bundled
+    # assets/default_template.tex. Only the preamble is read: never anyone's resume content.
+    default_template_path: str = ""
 
     # A question is answered only if some chunk of the user's files is at least this close in
     # meaning (cosine distance, 0 to 2; lower = closer) or shares the question's words.

@@ -1,0 +1,22 @@
+Backend Engineer (Payments Platform) - Acme Payments
+Location: Bengaluru, India (hybrid, 3 days in office)
+Compensation: INR 18-24 LPA plus ESOPs
+
+About the role
+You will build and operate the services that move money for 4 million merchants. You will own APIs end to end, from design review to on-call.
+
+What you will do
+- Design, build and maintain Python microservices with FastAPI or Django.
+- Model data in PostgreSQL and tune slow queries.
+- Publish and consume events with Kafka.
+- Deploy services to Kubernetes on AWS and keep them observable with Prometheus and Grafana.
+- Write automated tests and take part in code review.
+
+Requirements
+- 1+ years building backend services in Python.
+- Strong SQL and PostgreSQL experience.
+- Experience with caching (Redis) and asynchronous job queues.
+- Familiarity with Docker; Kubernetes experience is a strong plus.
+- Experience with event streaming (Kafka) is preferred.
+
+Interview process: a recruiter call, a live coding round on data structures, a system design round on a payments ledger, and a hiring-manager conversation.

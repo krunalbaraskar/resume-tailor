@@ -47,10 +47,10 @@ source it cites before release.
 
 | Step | Where | What happens | Model calls |
 |---|---|---|---|
-| guard | `services/guard.py` | One structured decision: `{"allowed": true, "task": "qa", ...}` using the shared scope policy. Off-topic → canned refusal. | 1 |
+| assistant | `services/assistant.py` | One structured decision. The model first labels `relevance` (`the_job`, `candidate_background`, `fit`, `the_resume`, `interview_for_this_job` or `unrelated`) and `job_text` (`job_posting`, `not_a_job_posting`, `missing`), then the action. `unrelated` → canned refusal. No regex decides scope. | 1 |
 | route | `agent/graph.py` | Loads the session, checks ownership, needs a JD for tailor/gap/prep. | 0 |
 | retrieve | `services/context.py` | Small corpus → every chunk ("full-context mode"). Large → hybrid search. | 0 |
-| generate | `services/grounded_answer.py` | Model returns `{"status", "points": [{text, citations, kind}]}`. | 1 (+1 retry if nothing verifies) |
+| generate | `services/grounded_answer.py` | Model returns `{"status", "points": [{text, citations, kind}]}`. A second scope check: `status: "out_of_scope"` → canned refusal. | 1 (+1 retry if nothing verifies) |
 | verify | `services/claims.py` | Each point checked against **its** cited sources; failures dropped. | 0 |
 | reply | `agent/graph.py` | Verified text sent as SSE `token`, saved to `messages`. | 0 |
 
@@ -58,7 +58,7 @@ source it cites before release.
 
 | Step | Where | What happens | Calls (cloud) |
 |---|---|---|---|
-| guard | `services/guard.py` | `{"task": "tailor", "edit": "rebuild", "target_pages": 1}` | 1 |
+| assistant | `services/assistant.py` | `{"relevance": "the_resume", "job_text": "job_posting", "action": "tailor", ...}`. If the JD box holds something that isn't a job posting (a recipe, an essay), tailor/gap/prep stop with a canned "paste the posting" message. | 1 |
 | inventory | `services/tailoring_inventory.py` | Deterministic parse of every upload into entries → bullets with stable IDs (`W1.B3`, `P2.B1`), skills, education. | 0 |
 | extraction | `services/source_extraction.py` | Notes the parser couldn't place are read by the model, copy-only, verified. Cached by content hash. | 1 per such file |
 | requirements | `services/role_tailoring.py` | Model picks the JD's key requirement IDs and the primary discipline. | 1 |
@@ -238,8 +238,21 @@ way to miss the chunk that matters.
   + Postgres full-text (`websearch_to_tsquery`), merged with **Reciprocal Rank Fusion**
   (k=60), then trimmed to the budget.
 
-Chunks are ~300 words with 50-word overlap and never cross a section heading
-(`domain/chunking.py`). Embeddings: `all-MiniLM-L6-v2`, run locally (free, 384-d).
+Chunks are ~150 words with 30-word overlap and never cross a section heading
+(`domain/chunking.py`). Embeddings: `all-MiniLM-L6-v2`, run locally (free, 384-d). Each chunk is
+embedded as `"<section>: <text>"`.
+
+**Why 150, not 300.** MiniLM reads at most 256 tokens and silently drops the rest. A 300-word
+chunk is ~430 tokens, so its second half had no effect on its vector: a question about the
+end of a long project note could not find it by meaning. 150 words is ~200 tokens. Text that is
+still too long (dense symbols, URLs) is split into windows that each fit, and the vector is their
+normalised mean (`adapters/local_embedder.py`). Existing data: `python -m
+resumepilot_api.reindex_chunks` (dry run) then `--apply` re-chunks and re-embeds every ready file.
+
+Retrieval mode returns up to 40 chunks (`RETRIEVAL_TOP_K`), each search fetching at least that
+many candidates. The JD sent to the model is capped at 20,000 chars (the API's limit) and, on
+small local models, trimmed to a quarter of the budget by keeping its start and its end, so late
+requirements are not cut off (`prompts.truncate_jd`).
 
 **Why RRF.** Vector search finds paraphrases ("built an API" ↔ "backend services"); keyword search
 finds exact names ("pgvector", "INT_AFR_041"). RRF combines ranks without tuning score scales.
@@ -340,6 +353,12 @@ is reused when it defines the expected macros; otherwise the default template; i
 fails to compile, the default is used and the user is told. pdflatex runs with no shell escape,
 in a temp directory, with a time limit.
 
+The default style is `assets/default_template.tex`: a preamble only, with no person's content in
+it, so a user who uploads a PDF or no resume still gets a well-formatted LaTeX result built from
+their own files. `DEFAULT_TEMPLATE_PATH` points at another one; an unusable file falls back to the
+built-in preamble. Compile order: the user's template → the default style → the built-in one.
+With no LaTeX engine the `.tex` is saved with a "No PDF" warning instead of failing the build.
+
 ### D12. Page limits are measured, not requested
 
 A model asked for "one page" can't count pages. The PDF is compiled, pages counted with pypdf,
@@ -414,7 +433,8 @@ Checked by compiling U+0080-U+017F and those symbols in the API image.
 | Chat graph | `agent/graph.py` |
 | Prompts (all of them) | `agent/prompts.py` |
 | Structured output | `services/structured.py` |
-| Scope + intent | `services/guard.py` |
+| Scope + intent | `services/assistant.py` (the `relevance` / `job_text` labels), `agent/prompts.py` (`ASSISTANT_SYSTEM`) |
+| Stress test | `scripts/stress_test.py` (cases + fixtures in `scripts/stress/`) |
 | Context / RAG | `services/context.py`, `services/retrieval.py`, `domain/chunking.py`, `services/ingestion.py` |
 | Answers | `services/grounded_answer.py` |
 | Hallucination checks | `services/claims.py` |
