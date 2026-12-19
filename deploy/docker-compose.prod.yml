@@ -82,6 +82,7 @@ services:
       args:
         NEXT_PUBLIC_API_URL: /api # same address as the site, so no CORS
         NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: ${NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY:?set NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY in .env.prod}
+        NEXT_PUBLIC_CLERK_ISSUER: ${CLERK_ISSUER:?set CLERK_ISSUER in .env.prod}
     environment:
       CLERK_SECRET_KEY: ${CLERK_SECRET_KEY:?set CLERK_SECRET_KEY in .env.prod}
       API_INTERNAL_URL: http://api:8000

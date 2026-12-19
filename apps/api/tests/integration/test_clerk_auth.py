@@ -3,14 +3,34 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import jwt
+import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 from sqlalchemy import create_engine, text
 
 from resumepilot_api.core import clerk
-from resumepilot_api.core.config import settings
+from resumepilot_api.core.config import Settings, settings
 from resumepilot_api.core.ratelimit import limiter
 from resumepilot_api.http import dependencies
 from resumepilot_api.http.routers import auth
+
+
+@pytest.mark.parametrize(("issuer", "accepted"), [
+    ("https://example.clerk.accounts.dev", True),
+    ("https://resume.example.com/__clerk", True),  # Clerk served through the site's own domain
+    ("https://resume.example.com/other", False),
+    ("https://resume.example.com/__clerk/extra", False),
+    ("http://resume.example.com/__clerk", False),
+])
+def test_the_clerk_issuer_is_an_https_origin_or_the_sites_own_proxy(issuer, accepted):
+    def build():
+        return Settings(_env_file=None, auth_provider="clerk", clerk_issuer=issuer, clerk_secret_key="test",
+                        clerk_authorized_parties="https://resume.example.com")
+
+    if accepted:
+        assert build().clerk_issuer == issuer
+    else:
+        with pytest.raises(ValueError, match="HTTPS CLERK_ISSUER"):
+            build()
 
 
 def test_clerk_sign_in_ownership_and_account_deletion(client, monkeypatch):

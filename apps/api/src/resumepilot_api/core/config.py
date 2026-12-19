@@ -101,7 +101,8 @@ class Settings(BaseSettings):
         if self.auth_provider == "clerk":
             issuer = urlsplit(self.clerk_issuer)
             if (issuer.scheme != "https" or not issuer.hostname or issuer.username is not None
-                    or issuer.path or issuer.query or issuer.fragment or not self.clerk_secret_key
+                    # "/__clerk": Clerk served through this site's own domain (see deploy/AWS.md).
+                    or issuer.path not in ("", "/__clerk") or issuer.query or issuer.fragment or not self.clerk_secret_key
                     or not self.clerk_origins):
                 raise ValueError("Clerk auth requires an HTTPS CLERK_ISSUER, CLERK_SECRET_KEY and CLERK_AUTHORIZED_PARTIES")
         if self.environment == "production" and self.auth_provider == "legacy" and (
