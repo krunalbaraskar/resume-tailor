@@ -28,6 +28,7 @@ from resumepilot_api.services.claims import (
     changed_figures,
     check_rewrite,
     dropped_specifics,
+    invented_means,
 )
 from resumepilot_api.services.structured import StructuredOutputError, structured_call
 
@@ -137,6 +138,8 @@ def _judge(items, originals: dict[str, str], proposed: dict[str, str]) -> tuple[
             reasons.append(f"left out of the source: {lost}")
         if changed := changed_figures(original, candidate):
             reasons.append(f"reworded these figures, copy them exactly: {changed}")
+        if means := invented_means(original, candidate):
+            reasons.append(f"says one thing was done by {means}; the source lists them as separate facts, so join them with 'and'")
         added = added_technologies(original, candidate)
         if len(added) > 1:
             reasons.append(f"a list of technologies the bullet doesn't mention: {sorted(added)}")

@@ -16,12 +16,13 @@ import pytest
 
 from resumepilot_api.agent import prompts
 from resumepilot_api.domain.resume import Experience, Project, Resume
-from resumepilot_api.ports.llm import LLMQuotaError
-from resumepilot_api.services.bullet_diversity import restates
+from resumepilot_api.ports.llm import LLMError, LLMQuotaError
+from resumepilot_api.services.bullet_diversity import may_repeat, restates
 from resumepilot_api.services.resume_import import from_pdf_layout, parse_pdf_resume
 from resumepilot_api.services.role_tailoring import (
     RankedEntry,
     _allocate_bullets,
+    _allocate_distinct,
     _catalog,
     _job_statements,
     _rank_evidence,
@@ -191,6 +192,61 @@ def test_paraphrases_of_one_contribution_are_not_both_selected():
 ])
 def test_restatement_detection_matches_real_note_phrasings(first, second, same):
     assert restates(first, second) is same
+
+
+GATEWAY_WITH_CONTRACTS = (
+    "Reverse-engineered the legacy app's API contracts by intercepting its traffic on rooted Android emulators. "
+    "Isolated an API-gateway 500 to an implicit OkHttp Accept-Encoding header by proxy bisection, then fixed it app-wide.")
+GATEWAY = (
+    "Diagnosed an API-gateway 500 that source reading could not explain: bisected transport headers through a proxy "
+    "and traced it to OkHttp's implicit Accept-Encoding: gzip, then fixed it app-wide in the axios interceptor.")
+
+
+class RepeatModel:
+    """Answers the repeat check: a pair is the same work when both bullets hold `marker`."""
+
+    def __init__(self, marker="API-gateway 500"):
+        self.marker, self.asked = marker, []
+
+    async def complete(self, *, system, messages, **kwargs):
+        assert system == prompts.SAME_WORK_SYSTEM
+        if self.marker is None:
+            raise LLMError("down")
+        pairs = json.loads(messages[-1]["content"])["pairs"]
+        self.asked.append(pairs)
+        return json.dumps({"same": [p["id"] for p in pairs if self.marker in p["a"] and self.marker in p["b"]]})
+
+
+async def test_one_fix_described_by_two_notes_is_listed_once():
+    # Live build: both were printed under one job. They share 45% of their words, which is
+    # below any safe word threshold, so the model is asked.
+    assert not restates(GATEWAY_WITH_CONTRACTS, GATEWAY) and may_repeat(GATEWAY_WITH_CONTRACTS, GATEWAY)
+    spare = "Built a multi-role approval workflow for stock transfers between stores."
+    entries = make_entries([GATEWAY_WITH_CONTRACTS, GATEWAY, spare], [])
+    ranked = ranked_for(entries, {"W1": 95})
+    allocation, calls = await _allocate_distinct(RepeatModel(), entries, ranked, 2, [])
+    texts = {fact.id: fact.text for fact in entries[0].bullets}
+    assert [texts[key] for key in allocation["W1"]] == [GATEWAY_WITH_CONTRACTS, spare]  # the space is reused
+    assert calls == 1
+
+
+async def test_similar_bullets_the_model_calls_different_are_both_kept():
+    entries = make_entries([GATEWAY_WITH_CONTRACTS, GATEWAY], [])
+    allocation, _ = await _allocate_distinct(RepeatModel("no such text"), entries, ranked_for(entries, {"W1": 95}), 16, [])
+    assert len(allocation["W1"]) == 2
+
+
+async def test_a_failed_repeat_check_keeps_the_selection():
+    entries = make_entries([GATEWAY_WITH_CONTRACTS, GATEWAY], [])
+    allocation, _ = await _allocate_distinct(RepeatModel(None), entries, ranked_for(entries, {"W1": 95}), 16, [])
+    assert len(allocation["W1"]) == 2
+
+
+async def test_unlike_bullets_cost_no_extra_model_call():
+    model = RepeatModel()
+    entries = make_entries(DISTINCT_WORK, [])
+    _, calls = await _allocate_distinct(model, entries, ranked_for(entries, {"W1": 95}), 16, [])
+    assert calls == 0 and model.asked == []
 
 
 def test_low_relevance_entries_stay_short():

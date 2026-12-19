@@ -116,6 +116,17 @@ def restates(first: str, second: str) -> bool:
     return overlap >= 0.6 or (overlap >= 0.5 and jaccard >= 0.3)
 
 
+def may_repeat(first: str, second: str) -> bool:
+    """True when two bullets share enough words that a reader should compare them.
+
+    Word counts cannot settle these: two notes about one gateway fix shared 45% of their words,
+    and so do some pairs about different work. The model decides (role_tailoring._same_work).
+    """
+    a, b = _content_words(first), _content_words(second)
+    shared = len(a & b)
+    return shared >= 4 and shared / min(len(a), len(b)) >= 0.3
+
+
 def deduplicate_facts[FactT: TextFact](facts: list[FactT]) -> list[FactT]:
     """Keep one original per complete-link redundancy cluster, without renumbering IDs."""
     clusters: list[list[FactT]] = []

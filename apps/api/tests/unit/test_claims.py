@@ -12,6 +12,7 @@ from resumepilot_api.services.claims import (
     check_extracted,
     check_rewrite,
     entities,
+    invented_means,
     numbers,
 )
 
@@ -103,3 +104,11 @@ def test_a_candidate_claim_citing_only_the_jd_is_still_caught():
     verdict = check_answer_point("Yes, you have 2+ years of production Rust experience.", "fact", ["JD"],
                                  {"JD": JD_RUST, "E1": "Python and Go services."}, "Do I know Rust?")
     assert not verdict.ok
+
+
+def test_separate_achievements_are_not_joined_as_cause_and_effect():
+    original = ("Reverse-engineered the legacy app's API contracts by intercepting its traffic. "
+                "Isolated an API-gateway 500 to an implicit header by proxy bisection, then fixed it app-wide.")
+    assert invented_means(original, "Resolved an API-gateway 500 by reverse-engineering legacy API contracts")
+    assert not invented_means(original, "Reverse-engineered the legacy API contracts and isolated an API-gateway 500 by proxy bisection")
+    assert not invented_means("Reduced load time by caching results.", "Cut load time by caching results")

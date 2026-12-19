@@ -206,6 +206,25 @@ def changed_figures(original: str, rewritten: str) -> list[str]:
             if fold(group) not in fold(rewritten)]
 
 
+def invented_means(original: str, rewritten: str) -> list[str]:
+    """Separate achievements a rewrite joined as cause and effect. "Reverse-engineered the API
+    contracts. Isolated a gateway 500 by proxy bisection." became "Resolved a gateway 500 by
+    reverse-engineering the API contracts": every word is sourced, and it isn't what happened."""
+    sentences = [s for s in re.split(r"(?<=[.;])\s+", fold(original)) if s]
+    if len(sentences) < 2:
+        return []
+    found = []
+    for sentence in sentences:
+        verb = re.match(r"[a-z][a-z-]*ed\b", sentence)
+        if not verb:
+            continue
+        doing = verb.group(0)[:-2] + "ing"
+        means = re.compile(rf"\b(?:by|via|through)\s+(?:[a-z]+ly\s+)?{re.escape(doing)}\b")
+        if means.search(fold(rewritten)) and not means.search(fold(original)):
+            found.append(doing)
+    return found
+
+
 def widened_words(text: str, support: str) -> list[str]:
     """Scope words ("scalable", "production") the support never uses."""
     have = set(re.findall(r"[a-z-]+", fold(support)))

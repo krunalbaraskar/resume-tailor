@@ -5,6 +5,7 @@ Fresh tailoring can omit/reorder projects, bullets and skills. Targeted snapshot
 remain a separate operation and never enter this selection pipeline.
 """
 
+import itertools
 import json
 import logging
 import re
@@ -15,8 +16,8 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from resumepilot_api.agent import prompts
 from resumepilot_api.domain.resume import Resume, SkillGroup
-from resumepilot_api.ports.llm import LLMPort
-from resumepilot_api.services.bullet_diversity import restates
+from resumepilot_api.ports.llm import LLMError, LLMPort
+from resumepilot_api.services.bullet_diversity import may_repeat, restates
 from resumepilot_api.services.claims import known_technology
 from resumepilot_api.services.grounding import (
     contains_phrase,
@@ -37,6 +38,7 @@ MAX_RANKED_BULLETS = 6  # per entry, in the model's relevance order
 # candidate gets a full page instead of two bullets per entry.
 BULLETS_PER_PAGE = 18
 MAX_SKILLS = 24
+REPEAT_CHECKS = 2  # a replacement bullet is compared once more, then the selection stands
 # Name, contacts, education and achievements are always on the resume; the model only orders
 # achievements. Page fitting may still drop the last ones, never below one.
 MAX_ACHIEVEMENTS = 6
@@ -108,6 +110,10 @@ class SkillSelection(PlanModel):
     skill_ids: list[str] = Field(default_factory=list, max_length=40)
     skill_groups: list[SkillGroupChoice] = Field(default_factory=list, max_length=8)
     achievement_ids: list[str] = Field(default_factory=list, max_length=12)
+
+
+class SameWork(PlanModel):
+    same: list[str] = Field(default_factory=list, max_length=60)
 
 
 @dataclass
@@ -486,14 +492,16 @@ def _jd_terms(inventory: TailoringInventory, jd: str) -> list[str]:
     return sorted(term for term in terms if 1 < len(term) <= 40 and contains_skill(term, jd))
 
 
-def _allocate_bullets(entries, ranked, budget: int, jd_terms: list[str] | tuple = ()) -> dict[str, list[str]]:
+def _allocate_bullets(entries, ranked, budget: int, jd_terms: list[str] | tuple = (),
+                      same_work: frozenset[frozenset[str]] | set[frozenset[str]] = frozenset()) -> dict[str, list[str]]:
     """Spend one page's bullet budget across the chosen entries, best evidence first.
 
     Each job gets its most relevant bullet and each project two; the rest goes round-robin in
     score order, so the strongest entry fills up first and a candidate with one job gets 5-6
     bullets for it, not 2. Caps depend on how many entries share the page, and weak entries
     stay short. A bullet that restates one already chosen for the same entry (notes often
-    hold several phrasings of one contribution) is skipped. Jobs draw only on bullets the
+    hold several phrasings of one contribution) is skipped, as is one the model found to be the
+    same work (`same_work`, pairs of bullet ids). Jobs draw only on bullets the
     model ranked relevant; projects may top up from their own facts, since all of a chosen
     project's bullets describe the relevant work. The PDF is measured afterwards and trimmed
     from the least relevant end if this overshoots the page.
@@ -522,7 +530,8 @@ def _allocate_bullets(entries, ranked, budget: int, jd_terms: list[str] | tuple 
     def take(entry_id: str) -> bool:
         while queues[entry_id]:
             key = queues[entry_id].pop(0)
-            if not any(restates(texts[key], texts[other]) for other in chosen[entry_id]):
+            if not any(frozenset((key, other)) in same_work or restates(texts[key], texts[other])
+                       for other in chosen[entry_id]):
                 chosen[entry_id].append(key)
                 return True
         return False
@@ -567,6 +576,51 @@ def _allocate_bullets(entries, ranked, budget: int, jd_terms: list[str] | tuple 
                                      and any(contains_skill(term, fact.text) for term in jd_terms)]
                 total += take(entry.id)
     return chosen
+
+
+async def _same_work(llm, pairs: list[tuple[str, str]], texts: dict[str, str]) -> set[frozenset[str]]:
+    """The pairs of bullets that tell one achievement twice, in the model's judgement.
+
+    An extra check: if the call fails, the selection is used as it is.
+    """
+    ids = {f"R{index}": pair for index, pair in enumerate(pairs, 1)}
+    schema = SameWork.model_json_schema()
+    schema["properties"]["same"]["items"]["enum"] = list(ids)
+    try:
+        data = await _complete(llm, prompts.SAME_WORK_SYSTEM, {"pairs": [
+            {"id": key, "a": texts[a], "b": texts[b]} for key, (a, b) in ids.items()]}, max_tokens=300, schema=schema)
+        same = SameWork.model_validate(data).same
+    except (LLMError, RolePlanError, ValidationError) as exc:
+        log.warning("repeat_check_skipped %s", str(exc)[:200])
+        return set()
+    return {frozenset(ids[key]) for key in same if key in ids}
+
+
+async def _allocate_distinct(llm, entries, ranked, budget: int, jd_terms) -> tuple[dict[str, list[str]], int]:
+    """Allocate the page, then replace any bullet that repeats another one's achievement.
+
+    The model is asked only when two chosen bullets of one entry look alike, so most builds make
+    no extra call.
+    """
+    texts = {fact.id: fact.text for entry in entries for fact in entry.bullets}
+    same: set[frozenset[str]] = set()
+    compared: set[frozenset[str]] = set()
+    allocation = _allocate_bullets(entries, ranked, budget, jd_terms)
+    calls = 0
+    for _ in range(REPEAT_CHECKS):
+        pairs = [(a, b) for ids in allocation.values() for a, b in itertools.combinations(ids, 2)
+                 if frozenset((a, b)) not in compared and may_repeat(texts[a], texts[b])]
+        if not pairs:
+            break
+        compared.update(map(frozenset, pairs))
+        found = await _same_work(llm, pairs, texts)
+        calls += 1
+        if not found:
+            break
+        log.info("repeated_work pairs=%s", sorted(sorted(pair) for pair in found))
+        same |= found
+        allocation = _allocate_bullets(entries, ranked, budget, jd_terms, same)
+    return allocation, calls
 
 
 async def select_for_role(
@@ -634,8 +688,9 @@ async def select_for_role(
         return (bool(re.search(r"\b(?:present|current|ongoing)\b", dates)), max(years, default=0))
     experience.sort(key=employment_order, reverse=True)
 
-    allocation = _allocate_bullets([*experience, *projects], ranked, BULLETS_PER_PAGE * (target_pages or 1),
-                                   _jd_terms(inventory, jd))
+    allocation, repeat_calls = await _allocate_distinct(
+        llm, [*experience, *projects], ranked, BULLETS_PER_PAGE * (target_pages or 1), _jd_terms(inventory, jd))
+    calls += repeat_calls
 
     def choice(entry):
         rank = ranked[entry.id]
