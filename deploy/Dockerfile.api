@@ -11,28 +11,34 @@ ENV PYTHONUNBUFFERED=1 \
     STORAGE_DIR=/data/storage
 
 # A minimal TeX Live (~270 MB) with every package the resume template uses
-# (fullpage, titlesec, enumitem, marvosym, hyperref, fancyhdr, tabularx, ...). lmodern is the
-# font whose underscore and bullet survive text extraction (see domain/latex_render.py).
+# (fullpage, titlesec, enumitem, marvosym, hyperref, fancyhdr, tabularx, ...).
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       ca-certificates \
-      texlive-latex-base texlive-latex-recommended texlive-latex-extra texlive-fonts-recommended lmodern \
+      texlive-latex-base texlive-latex-recommended texlive-latex-extra texlive-fonts-recommended \
  && rm -rf /var/lib/apt/lists/* \
  && pip install --no-cache-dir uv \
  && useradd --create-home --uid 1000 app \
  && mkdir -p /data/storage /home/app/.cache/huggingface \
  && chown -R app:app /data /home/app
 
+# The font whose underscore and bullet survive text extraction (see domain/latex_render.py).
+# Its own step, so servers reuse the large TeX Live layer above.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends lmodern \
+ && rm -rf /var/lib/apt/lists/*
+
 WORKDIR /app
 
-# Dependencies first (cached until pyproject.toml / uv.lock change).
+# Dependencies first (cached until pyproject.toml / uv.lock change). --no-cache: uv's download
+# cache would otherwise stay in the image as a second copy of every package.
 COPY pyproject.toml uv.lock ./
-RUN uv sync --frozen --no-dev --no-install-project
+RUN uv sync --no-cache --frozen --no-dev --no-install-project
 
 COPY alembic.ini ./
 COPY alembic ./alembic
 COPY src ./src
-RUN uv sync --frozen --no-dev
+RUN uv sync --no-cache --frozen --no-dev
 
 USER app
 
