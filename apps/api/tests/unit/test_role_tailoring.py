@@ -263,6 +263,18 @@ async def test_malformed_ranking_is_rejected_without_uncaught_parser_errors(inve
         await select_for_role(malformed("non_object"), inventory, JD, "Build a resume for this job")
 
 
+async def test_a_build_survives_a_model_that_cannot_pick_skills(inventory):
+    class NoSkills(BudgetedSelector):
+        async def complete(self, *, system, **kwargs):
+            value = await super().complete(system=system, **kwargs)
+            return "skills: python etc" if system == prompts.ROLE_SKILLS_SYSTEM else value
+
+    result = await select_for_role(NoSkills(backend_plan()), inventory, JD, "Build a resume for this job")
+    listed = {item for group in result.resume.skills for item in group.items}
+    assert listed == {"Python", "PostgreSQL", "Docker"}  # documented, and used in the evidence or the JD
+    assert len(result.resume.achievements) == 2
+
+
 async def test_a_duplicated_ranking_entry_is_ignored_not_fatal(inventory):
     result = await select_for_role(malformed("duplicate_entry"), inventory, JD, "Build a resume for this job")
     names = [p.name for p in result.resume.projects] + [e.company for e in result.resume.experience]

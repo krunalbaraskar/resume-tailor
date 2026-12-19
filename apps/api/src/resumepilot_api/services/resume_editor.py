@@ -627,6 +627,17 @@ async def apply_layout(resume: Resume, text_size: str, fill_page: bool, measure:
     return resume
 
 
+async def relax_layout(resume: Resume, measure: Measure) -> Resume:
+    """The loosest one-page layout whose text still looks like an ordinary resume. A resume that
+    needed the compact size keeps it: only the space that size left over is shared out."""
+    sizes = [Layout(compact=resume.layout.compact, tall=True, scale=value) for value in range(100, 111, 2)]
+    best = await _largest(resume, sizes, measure, 1)
+    if best is None:
+        return resume
+    loose = [best.model_copy(update={"spacing": value}) for value in range(1, 6)]
+    return _with(resume, await _largest(resume, loose, measure, 1) or best)
+
+
 def page_fill(pdf: bytes | None) -> float | None:
     """How far down the last page the text reaches (0 to 1); None when it can't be read."""
     import io

@@ -399,8 +399,8 @@ def markdown(results: list[Result], checks: list[dict], model: str, seconds: flo
     for r in failed:
         lines += [f"### {r.case.id} ({r.case.category}): {'; '.join(r.problems)}", "",
                   f"Messages: {' / '.join(f'`{m}`' for m in r.case.messages)}  ",
-                  f"JD: {r.case.jd} Â· outcome: {r.outcome} Â· model: {r.model} Â· {r.seconds:.1f}s" +
-                  (f" Â· note: {r.case.note}" if r.case.note else ""), "",
+                  f"JD: {r.case.jd} · outcome: {r.outcome} · model: {r.model} · {r.seconds:.1f}s" +
+                  (f" · note: {r.case.note}" if r.case.note else ""), "",
                   "> " + (r.replies[-1] if r.replies else "").replace("\n", "\n> ")[:1500], ""]
         if r.errors:
             lines += [f"Errors: {r.errors}", ""]

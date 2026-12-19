@@ -248,7 +248,7 @@ def template_fallbacks(base_tex: str | None) -> list[str | None]:
 # inside "React Native", nor "Node" inside "Node.js".
 _COMPOUND_SKILLS = ("React Native", "Spring Boot", "Node.js", "Next.js", "Vue.js", "Express.js", "Nest.js",
                     "Ruby on Rails", "ASP.NET", "Objective-C", "Google Cloud", "Azure DevOps", "Java EE",
-                    "Visual Basic", "Amazon Web Services", "React Router", "React Navigation", "React Query")
+                    "Visual Basic", "PL/SQL", "T-SQL", "Amazon Web Services", "React Router", "React Navigation", "React Query")
 
 
 def _emphasis_pattern(terms: list[str], shields: list[str] | None = None) -> re.Pattern[str] | None:
@@ -266,10 +266,12 @@ def _emphasis_pattern(terms: list[str], shields: list[str] | None = None) -> re.
                       re.IGNORECASE)
 
 
-def emphasize(text: str, pattern: re.Pattern[str] | None, wanted: set[str] | None = None) -> str:
+def emphasize(text: str, pattern: re.Pattern[str] | None, wanted: set[str] | None = None,
+              done: set[str] | None = None) -> str:
     """Escape text for LaTeX, setting matched skill names in bold. Matching happens on the raw
     text and each piece is escaped separately, so bold can never wrap an escape sequence.
-    With `wanted`, only matches that ARE an emphasised name are bolded (not a longer name)."""
+    With `wanted`, only matches that ARE an emphasised name are bolded (not a longer name).
+    `done` collects the names already bolded: bold marks a skill once, not every mention."""
     text = " ".join(text.split())
     if pattern is None:
         return esc(text)
@@ -279,7 +281,10 @@ def emphasize(text: str, pattern: re.Pattern[str] | None, wanted: set[str] | Non
 
     out, last = [], 0
     for match in pattern.finditer(text):
-        bold = wanted is None or match.group(0).casefold() in wanted
+        name = match.group(0).casefold()
+        bold = (wanted is None or name in wanted) and (done is None or name not in done)
+        if bold and done is not None:
+            done.add(name)
         out += [piece(text[last:match.start()]),
                 rf"\textbf{{{piece(match.group(0))}}}" if bold else piece(match.group(0))]
         last = match.end()
@@ -287,12 +292,13 @@ def emphasize(text: str, pattern: re.Pattern[str] | None, wanted: set[str] | Non
     return "".join(out)
 
 
-def _bullets(items: list[str], pattern: re.Pattern[str] | None = None, wanted: set[str] | None = None) -> list[str]:
+def _bullets(items: list[str], pattern: re.Pattern[str] | None = None, wanted: set[str] | None = None,
+             done: set[str] | None = None) -> list[str]:
     items = [b for b in items if b.strip()]
     if not items:
         return []
     return [r"\resumeItemListStart",
-            *[rf"    \resumeItem{{{emphasize(' '.join(_bullet_display(b).split()), pattern, wanted)}}}" for b in items],
+            *[rf"    \resumeItem{{{emphasize(' '.join(_bullet_display(b).split()), pattern, wanted, done)}}}" for b in items],
             r"\resumeItemListEnd"]
 
 
@@ -326,7 +332,7 @@ def _header(resume: Resume) -> list[str]:
     if h.github.strip():
         parts.append(_link(h.github, "GitHub"))
     lines = [r"\begin{center}",
-             rf"    \textbf{{\Large \scshape {esc(h.name) or 'Resume'}}} \\ \vspace{{2pt}}",
+             rf"    \textbf{{\Large \scshape {esc(h.name) or 'Your Name'}}} \\ \vspace{{2pt}}",
              r"    \small"]
     lines.append("    " + " $|$ ".join(parts) if parts else "")
     lines.append(r"\end{center}")
@@ -397,6 +403,7 @@ def render_body(resume: Resume, *, legacy_achievements: bool = False, legacy_edu
     known = [item for group in resume.skills for item in group.items] + [t for p in resume.projects for t in p.tech]
     pattern = _emphasis_pattern(resume.emphasis, known)
     wanted = {t.strip().casefold() for t in resume.emphasis}
+    bolded: set[str] = set()
     titles = {**DEFAULT_TITLES, **{key: value for key, value in resume.section_titles.items() if value.strip()}}
 
     def heading(key: str) -> list[str]:
@@ -421,7 +428,7 @@ def render_body(resume: Resume, *, legacy_achievements: bool = False, legacy_edu
             out += [r"    \resumeSubheading",
                     f"        {{{company}}}{{{esc(x.location)}}}",
                     f"        {{{esc(x.title)}}}{{{esc(x.dates)}}}",
-                    *_bullets(x.bullets, pattern, wanted)]
+                    *_bullets(x.bullets, pattern, wanted, bolded)]
         out.append(r"\resumeSubHeadingListEnd")
         blocks["experience"] = out
 
@@ -434,13 +441,13 @@ def render_body(resume: Resume, *, legacy_achievements: bool = False, legacy_edu
             shown_tech = heading_tech(p.tech, wanted, _stack_room(p.name, p.year, resume.layout))
             tech = f" $|$ \\emph{{{esc(', '.join(shown_tech))}}}" if shown_tech else ""
             out += [r"    \resumeProjectHeading", f"        {{{name}{tech}}}{{{esc(p.year)}}}",
-                    *_bullets(p.bullets, pattern, wanted)]
+                    *_bullets(p.bullets, pattern, wanted, bolded)]
         out.append(r"\resumeSubHeadingListEnd")
         blocks["projects"] = out
 
     groups = [g for g in resume.skills if g.items]
     if groups:
-        out = [*heading("skills"), r"\begin{itemize}[leftmargin=0.15in,itemsep=0pt]"]
+        out = [*heading("skills"), r"\begin{itemize}[leftmargin=0.15in,itemsep=1pt,parsep=0pt]"]
         for g in groups:
             # Skills the JD asks for come first in their group and are set in bold, unless the
             # candidate chose the order of this group themselves.
@@ -452,14 +459,14 @@ def render_body(resume: Resume, *, legacy_achievements: bool = False, legacy_edu
         blocks["skills"] = out
 
     if resume.achievements:
-        out = [*heading("achievements"), r"\begin{itemize}[leftmargin=0.15in,itemsep=1pt]"]
+        out = [*heading("achievements"), r"\begin{itemize}[leftmargin=0.15in,itemsep=1pt,parsep=0pt]"]
         out += [_achievement(a, legacy_achievements) for a in resume.achievements]
         out.append(r"\end{itemize}")
         blocks["achievements"] = out
 
     for section in resume.extra_sections:
         if section.items:
-            out = ["", rf"\section{{{esc(section.title)}}}", r"\begin{itemize}[leftmargin=0.15in,itemsep=1pt]"]
+            out = ["", rf"\section{{{esc(section.title)}}}", r"\begin{itemize}[leftmargin=0.15in,itemsep=1pt,parsep=0pt]"]
             out += [_achievement(Achievement(title=i.title, description=i.detail, date=i.date)) for i in section.items]
             out.append(r"\end{itemize}")
             blocks.setdefault(extra_key(section), out)
@@ -489,6 +496,10 @@ def _enlarge(layout: Layout, preamble: str) -> str:
         declared = re.search(r"\\documentclass\[[^\]]*\b(10|11|12)pt\b", preamble)
         base = {"11": (10.0, 10.95, 12.0, 14.4), "12": (10.95, 12.0, 14.4, 17.28)}.get(
             declared[1] if declared else "10", (9.0, 10.0, 12.0, 14.4))
+        # A template that sets its own \small (the bullets) is enlarged from that size: starting
+        # from LaTeX's would print "larger" bullets smaller than they were.
+        if own := re.findall(r"\\renewcommand\*?\{?\\small\}?\{\\fontsize\{([\d.]+)\}", preamble):
+            base = (max(base[0], float(own[-1])), *base[1:])
         for command, size in zip(("small", "normalsize", "large", "Large"), base, strict=True):
             points = size * layout.scale / 100
             lines.append(rf"\renewcommand{{\{command}}}{{\fontsize{{{points:.2f}}}{{{points * 1.2:.2f}}}\selectfont}}")
@@ -510,6 +521,35 @@ def _enlarge(layout: Layout, preamble: str) -> str:
     return "\n" + "\n".join([LAYOUT_START, *lines, LAYOUT_END]) + "\n" if lines else ""
 
 
+_OWN_FONT = re.compile(
+    r"\\usepackage(?:\[[^\]]*\])?\{[^}]*\b(?:lmodern|X?[Cc]harter|helvet|times|mathptmx|newtx\w*|newpx\w*|palatino|"
+    r"mathpazo|bookman|tg\w+|libertin\w*|source(?:sans|serif)\w*|roboto|lato|open[-]?sans|FiraSans|noto\w*|"
+    r"[Cc]ormorant\w*|ebgaramond|garamondx|kpfonts|fourier|utopia|cmbright|cfr-lm|carlito|raleway|montserrat|"
+    r"fontspec)\b|\\renewcommand\*?\s*\{?\\(?:rm|sf|family)default")
+
+
+def _readable_fonts(preamble: str) -> str:
+    """Preamble lines that make the PDF's TEXT as correct as its picture, for any template.
+
+    LaTeX's default font has no underscore or bullet character: it draws an underscore as a line,
+    so "ada_l@mail.com" looked right on paper while an applicant tracking system read
+    "ada l@mail.com" and stored an address that bounces. Latin Modern is the same design with the
+    complete character set. A template that picks its own font keeps it.
+    """
+    code = re.sub(r"(?<!\\)%.*", "", preamble)
+    lines = []
+    if "fontenc" not in code and "fontspec" not in code:
+        lines.append(r"\usepackage[T1]{fontenc}\usepackage{lmodern}" if not _OWN_FONT.search(code)
+                     else r"\usepackage[T1]{fontenc}")
+    if "glyphtounicode" not in code:
+        lines.append(r"\input{glyphtounicode}\pdfgentounicode=1")
+    if not lines:
+        return ""
+    # Without the font package (or on a XeTeX engine, which is Unicode already) nothing changes.
+    return "\n" + "\n".join([LAYOUT_START, r"\ifdefined\pdfgentounicode\IfFileExists{lmodern.sty}{%",
+                             *lines, r"}{}\fi", LAYOUT_END]) + "\n"
+
+
 def render_tex(resume: Resume, base_tex: str | None = None, *, compact: bool = False) -> str:
     """Full document: the user's preamble (or ours) + the generated body."""
     preamble = split_preamble(base_tex)
@@ -517,7 +557,7 @@ def render_tex(resume: Resume, base_tex: str | None = None, *, compact: bool = F
         preamble = re.sub(r"(\\documentclass\[[^\]]*)\b(?:11|12)pt\b", r"\g<1>10pt", preamble)
         preamble = preamble.replace("itemsep=1pt", "itemsep=0pt")
         preamble += "\n" + r"\renewcommand{\small}{\fontsize{10}{10.5}\selectfont}" + "\n"
-    preamble += _enlarge(resume.layout, preamble)
+    preamble += _readable_fonts(preamble) + _enlarge(resume.layout, preamble)
     return (
         preamble
         + "\n\\begin{document}\n\n"

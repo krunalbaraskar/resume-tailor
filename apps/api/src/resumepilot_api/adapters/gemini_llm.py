@@ -141,7 +141,7 @@ class GeminiLLM:
         if json_schema is not None:
             # Structured decisions must be repeatable: the same JD and files should give the
             # same gap analysis or ranking every time, so sampling is turned off.
-            kwargs["response_json_schema"] = json_schema
+            kwargs["response_json_schema"] = _without_limits(json_schema)
             kwargs["temperature"] = 0.0
         if level := self._thinking_for(model):
             kwargs["thinking_config"] = types.ThinkingConfig(thinking_level=types.ThinkingLevel(level))
@@ -193,6 +193,12 @@ class GeminiLLM:
                 if self._adapt(exc, model):
                     continue
                 if json_schema is not None and getattr(exc, "code", None) == 400:
+                    # "Too many states": the array lengths are the next thing to drop. Without
+                    # them the reply still has to use the allowed ids, which JSON mode loses.
+                    looser = _without_limits(json_schema, arrays=True)
+                    if "too many states" in str(exc).lower() and looser != _without_limits(json_schema):
+                        log.info("Gemini %s: retrying with a schema without array lengths", model)
+                        return await self._complete_with(model, system, messages, max_tokens, json_mode, looser)
                     # A schema feature this model doesn't accept: fall back to plain JSON mode.
                     # The caller still validates the reply against the same Pydantic model.
                     log.warning("Gemini rejected the response schema (%s): %s; retrying in JSON mode", model, str(exc)[:200])
@@ -285,6 +291,25 @@ class GeminiLLM:
                 last = exc
         assert last is not None
         raise last
+
+
+# --- schemas -------------------------------------------------------------------------------
+
+# Limits cost the constrained decoder a state per character or number. Callers validate every
+# reply against the full Pydantic model, so dropping them here loses nothing.
+_VALUE_LIMITS = {"maxLength", "minLength", "pattern", "minimum", "maximum", "title", "default"}
+_ARRAY_LIMITS = {"minItems", "maxItems"}
+
+
+def _without_limits(schema: Any, *, arrays: bool = False, names: bool = False) -> Any:
+    """`names`: the keys of this dict are property names (one may be called "title")."""
+    if isinstance(schema, list):
+        return [_without_limits(item, arrays=arrays) for item in schema]
+    if not isinstance(schema, dict):
+        return schema
+    dropped = _VALUE_LIMITS | (_ARRAY_LIMITS if arrays else set())
+    return {key: _without_limits(value, arrays=arrays, names=not names and key in ("properties", "$defs"))
+            for key, value in schema.items() if names or key not in dropped}
 
 
 # --- helpers for reading Google's error text ------------------------------------------------

@@ -144,6 +144,25 @@ def test_generation_deadline_does_not_publish_partial_output(client, make_user, 
     assert "unverified partial output" not in text_of(events)
 
 
+def test_a_deadline_that_passes_while_an_event_is_being_sent_still_ends_with_an_error(client, make_user, monkeypatch):
+    to_sse = chat_router.to_sse
+
+    def slow_connection(events):
+        async def delayed():
+            async for event in events:
+                yield event
+                await asyncio.sleep(0.15)
+        return to_sse(delayed())
+
+    monkeypatch.setattr(chat_router, "get_llm", lambda: Model([]))
+    monkeypatch.setattr(chat_router, "to_sse", slow_connection)
+    monkeypatch.setattr(settings, "generation_timeout_seconds", 0.1)
+    user = make_user()
+    sid = setup_session(client, user)
+    events = chat(client, user, sid, "Which of my projects used FastAPI?")
+    assert events[-1][0] == "error" and "took too long" in events[-1][1]["message"]
+
+
 def test_readiness_checks_database_and_configured_local_model(client, monkeypatch):
     from resumepilot_api import main
     from resumepilot_api.adapters.local_llm import LocalStatus

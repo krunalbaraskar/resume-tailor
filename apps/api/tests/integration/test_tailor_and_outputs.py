@@ -57,7 +57,7 @@ def test_the_chat_message_stays_short_and_the_notes_go_in_the_output(client, mak
     said = text_of(events)
     # 3 removed skills + the missing-header note (no resume was uploaded to this session)
     assert "version 1" in said and "4 items need review" in said
-    assert "Haskell" not in said and "â€¢" not in said  # the long list is not in the chat
+    assert "Haskell" not in said and "•" not in said  # the long list is not in the chat
     warnings = output_event(events)["warnings"]
     assert len(warnings) == 4  # ...it is in the output instead
     assert any("no resume was uploaded" in warning for warning in warnings)

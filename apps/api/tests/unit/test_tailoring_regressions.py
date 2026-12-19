@@ -155,11 +155,12 @@ def test_a_stingy_ranking_is_topped_up_only_with_bullets_using_technologies_the_
     assert _allocate_bullets(entries, ranked, 16)["W1"] == ["W1.B3"]  # no JD terms: nothing is padded
 
 
-def test_an_irrelevant_job_is_not_topped_up():
+def test_an_irrelevant_job_is_not_topped_up_past_two_lines():
     entries = make_entries(DISTINCT_WORK, [])
     ranked = ranked_for(entries, {"W1": 45})
     ranked["W1"] = ranked["W1"].model_copy(update={"bullet_ids": ["W1.B3"]})
-    assert _allocate_bullets(entries, ranked, 16, ["React Native", "Jest"])["W1"] == ["W1.B3"]
+    assert _allocate_bullets(entries, ranked, 16, ["Jest"])["W1"] == ["W1.B3", "W1.B6"]  # B6 is the Jest work
+    assert _allocate_bullets(entries, ranked, 4, ["Jest"])["W1"] == ["W1.B3"]
 
 
 def test_paraphrases_of_one_contribution_are_not_both_selected():
@@ -194,8 +195,9 @@ def test_restatement_detection_matches_real_note_phrasings(first, second, same):
 
 def test_low_relevance_entries_stay_short():
     entries = make_entries(DISTINCT_WORK, [])
-    chosen = _allocate_bullets(entries, ranked_for(entries, {"W1": 20}), 16)
-    assert len(chosen["W1"]) == 1
+    ranked = ranked_for(entries, {"W1": 20})
+    assert len(_allocate_bullets(entries, ranked, 16)["W1"]) == 2  # room to spare: not a lone line
+    assert len(_allocate_bullets(entries, ranked, 4)["W1"]) == 1  # a full page: the space goes elsewhere
 
 
 def test_wrapped_jd_lines_are_joined_and_onboarding_plans_are_not_requirements():

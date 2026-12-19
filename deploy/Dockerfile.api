@@ -11,11 +11,12 @@ ENV PYTHONUNBUFFERED=1 \
     STORAGE_DIR=/data/storage
 
 # A minimal TeX Live (~270 MB) with every package the resume template uses
-# (fullpage, titlesec, enumitem, marvosym, hyperref, fancyhdr, tabularx, ...).
+# (fullpage, titlesec, enumitem, marvosym, hyperref, fancyhdr, tabularx, ...). lmodern is the
+# font whose underscore and bullet survive text extraction (see domain/latex_render.py).
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       ca-certificates \
-      texlive-latex-base texlive-latex-recommended texlive-latex-extra texlive-fonts-recommended \
+      texlive-latex-base texlive-latex-recommended texlive-latex-extra texlive-fonts-recommended lmodern \
  && rm -rf /var/lib/apt/lists/* \
  && pip install --no-cache-dir uv \
  && useradd --create-home --uid 1000 app \

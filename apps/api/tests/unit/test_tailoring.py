@@ -88,7 +88,7 @@ def test_the_default_style_is_the_bundled_template_and_carries_no_ones_content()
     assert r"\begin{document}" not in DEFAULT_PREAMBLE
     body = render_tex(Resume()).split(r"\begin{document}", 1)[1]
     assert not re.search(r"[\w.+-]+@[\w-]+\.\w", DEFAULT_PREAMBLE + body)  # no email address
-    assert r"\href" not in DEFAULT_PREAMBLE and "Resume" in body  # the empty header's placeholder only
+    assert r"\href" not in DEFAULT_PREAMBLE and "Your Name" in body  # the empty header's placeholder only
 
 
 def test_an_unusable_default_template_falls_back_to_the_built_in_style(tmp_path):

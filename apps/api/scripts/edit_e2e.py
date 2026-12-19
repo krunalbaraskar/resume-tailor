@@ -11,6 +11,7 @@ its LaTeX, not on what the reply claims. Nothing personal is used; the user is d
 
 import argparse
 import asyncio
+import difflib
 import json
 import re
 import sys
@@ -255,6 +256,9 @@ async def main() -> int:
             rows.append(row)
             print(f"{'ok ' if row['ok'] else 'FAIL'} {step.id:18} {outcome:16} v{version} {row['seconds']:5.1f}s "
                   f"{problem or ''}", flush=True)
+            if problem and tex != before_tex:  # show what a failed step really published
+                print("\n".join(f"     {line}" for line in difflib.unified_diff(
+                    before_tex.splitlines(), tex.splitlines(), lineterm="", n=0) if line[:1] in "+-"), flush=True)
         final_resume, final_tex, _ = await latest(session_id)
     finally:
         async with SessionLocal() as db:

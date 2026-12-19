@@ -395,7 +395,8 @@ otherwise return JSON {"skill_ids": [...], "achievement_ids": [...]}.
   job. Never list the same skill twice under different names.
 - skill_groups: 2 to 5 groups, the most relevant group first and the most relevant skill first
   in each. Use the candidate's own labels where they fit; otherwise a standard label from
-  "labels". Every label must be one of "labels".
+  "labels". Every label must be one of "labels". Give every group at least two skills, and put
+  each skill where a reader expects it: Git, GitHub and Docker are tools, not backend work.
 - achievement_ids: the achievements most relevant to this job first, e.g. competitive
   programming for roles that ask for data structures and algorithms. Every achievement is
   shown; this only sets the order.
@@ -412,12 +413,20 @@ Rules - the rewrite must say the SAME thing as the original:
 - Start with a strong past-tense action verb, then put the job-relevant technology, scope or
   result early.
 - Keep every number, percentage, name and technology exactly as written. Do not add any tool,
-  number, team size, result or claim that the original bullet does not state. Keep technical
-  notation as written (e.g. "role × status × origin", "A → B", "React Native + TypeScript").
+  number, team size, result or claim that the original bullet does not state. "context" only
+  tells you what the bullet is about: never copy its stack into a bullet ("using Python").
+- The reader is a recruiter or engineer who has never seen this project. Keep what was built,
+  how and the result; write it as one clear, grammatical sentence. Never leave out a
+  technology or a number. Two facts stay two facts ("X and Y"): don't claim that one was
+  done by or for the other. Copy figures in brackets exactly, brackets included. Write symbols as words
+  ("A → B" as "A to B", "role × status" as "role and status", "an about 5,800-line engine" as "an engine of about 5,800 lines").
+- Start the bullets of one job or project with different verbs.
 - Do not upgrade ownership ("helped" must not become "led"; "built" must not become
   "architected"). Keep negations and qualifiers.
 - One line where possible: at most about 200 characters. No first person, no trailing period.
-- If a bullet is already well targeted, return it unchanged."""
+- Do not pad a bullet with words from the requirements that its text doesn't say.
+- Return a bullet unchanged only when it already does all of this.
+- A bullet with "your_last_version" and "problem": write a new version without that problem."""
 
 EDIT_SYSTEM = """You are the editor in a resume app. Decide exactly what the given resume entries should say so that
 the request is met.

@@ -247,7 +247,8 @@ def _stack_items(text: str, meta: dict[str, str]) -> list[str]:
             rows.append(_plain(_BULLET.sub(r"\1", line)))
     result = []
     for row in rows:
-        for item in re.split(r",\s*(?![^()]*\))", row):
+        # "Redux Toolkit + redux-persist" is two technologies; "C++" has no space before its plus.
+        for item in re.split(r",\s*(?![^()]*\))|\s\+\s(?![^()]*\))", row):
             item = item.strip().rstrip(".")
             if _UNCERTAIN.search(item) or is_instruction(item) or re.search(r"\b(?:planned|future|proposed|unimplemented)\b", item, re.IGNORECASE):
                 continue

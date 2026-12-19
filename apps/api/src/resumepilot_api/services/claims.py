@@ -107,11 +107,11 @@ _CONTRAST = re.compile(r"\b(?:rather than|instead of|lacks?|lacking|missing|abse
 _NUMBER = re.compile(r"(?<![\d.,])\d+(?:[.,]\d+)*(?:\s?%)?")
 _TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9+#.\-/']*[A-Za-z0-9+#]|[A-Za-z0-9]")
 _CITATION = re.compile(r"\[(?:E\d+|JD)\]")
-_SENTENCE_START = re.compile(r"(?:^|[.!?:;]\s+|\n\s*|[-â€¢*]\s+|\(\s*|\"\s*)$")
+_SENTENCE_START = re.compile(r"(?:^|[.!?:;]\s+|\n\s*|[-•*]\s+|\(\s*|\"\s*)$")
 
 
 def fold(text: str) -> str:
-    return " ".join(unicodedata.normalize("NFKC", text).casefold().replace("â€™", "'").split())
+    return " ".join(unicodedata.normalize("NFKC", text).casefold().replace("’", "'").split())
 
 
 def strip_citations(text: str) -> str:
@@ -175,6 +175,35 @@ def entities(text: str) -> set[str]:
 def unsupported_entities(text: str, support: str, allowed: str = "") -> list[str]:
     pool = support + "\n" + allowed
     return sorted(e for e in entities(text) if not present(e, pool))
+
+
+def known_technology(name: str) -> bool:
+    low = fold(name)
+    return low in TECH_TERMS or low in TECH_PHRASES
+
+
+def added_technologies(original: str, rewritten: str) -> set[str]:
+    """Technologies a rewrite names that its source bullet does not."""
+    return {fold(e) for e in entities(rewritten) if known_technology(e) and not present(e, original)}
+
+
+_NUMBER_WORDS = {word: str(value) for value, word in enumerate(
+    ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"], 1)}
+
+
+def dropped_specifics(original: str, rewritten: str) -> list[str]:
+    """Technologies and numbers of the source bullet that a rewrite lost. "Built a web app" says
+    nothing false about "Built a React and Flask web app", and is a much weaker line."""
+    lost = [e for e in entities(original) if known_technology(e) and not present(e, rewritten)]
+    kept = numbers(rewritten) | {_NUMBER_WORDS[w] for w in re.findall(r"[a-z]+", fold(rewritten)) if w in _NUMBER_WORDS}
+    return sorted([*lost, *(n for n in numbers(original) if n not in kept)])
+
+
+def changed_figures(original: str, rewritten: str) -> list[str]:
+    """Measurements in brackets that a rewrite took apart. "An unseen country (France: 0.947 vs
+    0.986)" became "an unseen country in France": every word was sourced, the meaning wasn't."""
+    return [group for group in re.findall(r"\(([^()]*(?:\d\.\d|%)[^()]*)\)", original)
+            if fold(group) not in fold(rewritten)]
 
 
 def widened_words(text: str, support: str) -> list[str]:

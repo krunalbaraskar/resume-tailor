@@ -63,10 +63,16 @@ async def send_message(
             if not admitted:
                 yield "error", {"message": "The AI service is busy. Please try again shortly."}
                 return
+            # The deadline covers waiting for the next event, never the yield: expiring while an
+            # event is being sent would cancel the response itself and end it without an error.
+            deadline = asyncio.get_running_loop().time() + settings.generation_timeout_seconds
             try:
-                async with asyncio.timeout(settings.generation_timeout_seconds):
-                    async for event in events:
-                        yield event
+                while True:
+                    async with asyncio.timeout_at(deadline):
+                        event = await anext(events, None)
+                    if event is None:
+                        break
+                    yield event
             except TimeoutError:
                 yield "error", {"message": "The request took too long. Please try a shorter request."}
             finally:

@@ -6,9 +6,9 @@ Server-Sent Events. Each function opens its own short-lived DB sessions (never o
 open for the whole stream), because the model can take many seconds to answer.
 """
 
+import asyncio
 import json
 import logging
-import re
 import uuid
 from collections.abc import AsyncIterator
 
@@ -48,6 +48,13 @@ from resumepilot_api.services.draft_quality import incomplete_reason
 from resumepilot_api.services.grounding import contains_skill
 from resumepilot_api.services.intent import RequestIntent
 from resumepilot_api.services.parsing import ParseError
+from resumepilot_api.services.polish import (
+    label_key,
+    missing_contact,
+    polish,
+    review,
+    skill_key,
+)
 from resumepilot_api.services.profiles import load_profile
 from resumepilot_api.services.removal_targets import extract_targets, resolve_targets
 from resumepilot_api.services.resume_editor import (
@@ -56,6 +63,7 @@ from resumepilot_api.services.resume_editor import (
     nothing_changed_reply,
     page_fill,
     plan_edit,
+    relax_layout,
     without_last_addition,
 )
 from resumepilot_api.services.resume_edits import (
@@ -159,11 +167,7 @@ def keep_essentials(resume: Resume, base: Resume | None) -> Resume:
 def ensure_listed(resume, inventory, skills: list[str]) -> None:
     """A documented skill the JD explicitly asks for is always in the Skills section, under
     the same label it has in the candidate's files (the model's skill pick can drop one)."""
-    def key(name: str) -> str:
-        # "Data Structures & Algorithms" == "Data Structures and Algorithms (CS1202)": one skill.
-        name = re.sub(r"\s*\([^)]*\)", "", name.casefold()).replace("&", " and ")
-        return " ".join(name.split())
-
+    key = skill_key
     listed = {key(item) for group in resume.skills for item in group.items}
     for skill in skills:
         if key(skill) in listed:
@@ -172,7 +176,9 @@ def ensure_listed(resume, inventory, skills: list[str]) -> None:
                      "Technologies")
         if label.casefold() == "additional technologies":
             label = "Technologies"
-        group = next((g for g in resume.skills if g.label == label), None)
+        group = next((g for g in resume.skills if label_key(g.label) == label_key(label)), None)
+        if group is None and label == "Technologies":  # not a line of its own for one tool
+            group = next((g for g in resume.skills if label_key(g.label) in ("cloud", "tools")), None)
         if group is None and len(resume.skills) < 10:
             group = SkillGroup(label=label, items=[])
             resume.skills.insert(0, group)
@@ -225,6 +231,7 @@ def used_sources(inventory, plan, source_files) -> list[dict]:
 
 TAILOR_EVIDENCE_CHUNKS = 40  # lots of source material, so nothing relevant is missed
 MAX_BASE_RESUME_CHARS = 14_000  # a resume is a few pages; this is far more than it needs
+SPARSE_PAGE = 0.97  # a built page filled less than this gets a slightly larger layout
 MAX_TRIM_STEPS = 300  # each step is one rebuild of the PDF (a second or two)
 
 
@@ -587,6 +594,9 @@ async def tailor_events(
         # The profile is the candidate's own statement of who they are: it fills the header and
         # education of every build, whether or not a resume was uploaded. Edits keep what the
         # version had (including details changed in chat); restores stay exactly as saved.
+        final = polish(apply_profile(final, profile))
+    elif missing_contact(final) and not restoring and not uploaded_restore:
+        # The version was built before the profile was filled in: the next change completes it.
         final = apply_profile(final, profile)
     if not final.header.name.strip() and not selection_edit:
         warnings.append(
@@ -654,6 +664,14 @@ async def tailor_events(
                 final.layout = Layout(compact=True)
                 if page_limit_requested:
                     warnings.append("Used compact spacing and 10pt body text for the page limit.")
+            if compact_layout and pages is not None and pages > target_pages:
+                # Templates keep a deep bottom margin. Using it costs the candidate nothing;
+                # the alternative is dropping one or two more of their bullets.
+                tall = final.model_copy(update={"layout": Layout(compact=True, tall=True)}, deep=True)
+                tall_tex = render_tex(tall, template)
+                tall_pdf = await compiler.compile(tall_tex)
+                if (tall_pages := count_pages(tall_pdf)) is not None:
+                    final, tex, pdf, pages = tall, tall_tex, tall_pdf, tall_pages
         except CompileError:
             log.warning("Compact layout compilation failed; retaining the original layout")
     if target_pages and pages is None:
@@ -698,6 +716,21 @@ async def tailor_events(
                                       "Your previous version is unchanged. Try the default template or remove a section."}
             return
 
+    if role_selection and not page_limit_requested and pages == target_pages == 1 and compiler is not None \
+            and (page_fill(pdf) or 1.0) < SPARSE_PAGE:
+        # Everything relevant is on the page and some of it is still blank: slightly larger
+        # text and looser spacing read better than a gap, up to a size that isn't conspicuous.
+        edit_template = template
+        looser = await relax_layout(final, measure)
+        if looser.layout != final.layout:
+            try:
+                looser_tex = render_tex(looser, template)
+                looser_pdf = await compiler.compile(looser_tex)
+                if count_pages(looser_pdf) == 1:
+                    final, tex, pdf = looser, looser_tex, looser_pdf
+            except CompileError:
+                log.warning("Looser layout did not compile; keeping the normal one")
+
     if selection_edit and previous_output and not restoring and previous_output.pdf is not None and final.model_dump() == previous and tex == previous_output.tex:
         answer = " ".join(notices + [(f"Version {previous_output.version} already fits that length. No new version was needed. "
                                       "To change its content, text size or spacing, tell me what you want different.")])
@@ -710,6 +743,8 @@ async def tailor_events(
         except EditError as exc:
             yield "error", {"message": str(exc)}
             return
+    if not restoring and not uploaded_restore:
+        warnings += await asyncio.to_thread(review, final, pdf)
     async with SessionLocal() as db:
         # Serialize version allocation for this session across processes, after model work.
         owner = await db.scalar(select(ResumeSession.id).where(
@@ -741,6 +776,9 @@ async def tailor_events(
     answer = (f"Restored your original uploaded resume as version {version}." if uploaded_restore else
               f"Restored the complete resume from version {previous_output.version} as version {version}."
               if restoring else f"Your tailored resume (version {version}) is ready.")
+    if (missing := missing_contact(final)) and not uploaded_restore and not restoring and not edited and not operated:
+        answer = (f"I built version {version}, but don't send it yet: it has no {' or '.join(missing)}. "
+                  "Fill in your profile, then ask me to build it again.")
     if edited:
         answer = f"Version {version} is ready: " + "; ".join(edited.summary or ["updated as you asked"]) + "."
         if edited.reverted:
@@ -773,7 +811,10 @@ async def tailor_events(
         answer += (f" Reworded {rewrite.reworded} bullet{'s' if rewrite.reworded != 1 else ''} to lead with "
                    "what this job needs")
         answer += (f"; kept {len(rewrite.rejected)} in your original wording because the rewrite "
-                   "added details not in your files." if rewrite.rejected else ".")
+                   "changed what they say." if rewrite.rejected else ".")
+    elif rewrite and rewrite.failed:
+        answer += (" The AI model couldn't reword your bullets for this job just now, so they are in your original "
+                   "wording. Ask me to build it again in a few minutes.")
     if pdf is None:
         answer += " The PDF isn't available, but the LaTeX source is saved."
     if warnings:

@@ -150,7 +150,7 @@ def from_saved_tex(tex: str) -> Resume:
             raise SavedResumeError("Unsupported saved section")
     result = Resume.model_validate(data)
     # Reconstruct exactly the visible saved body. Never quietly accept a partial parse.
-    compact = lambda value: re.sub(r"\s+", "", value)
+    compact = lambda value: re.sub(r"\s+|(?<=leftmargin=0\.15in),itemsep=\dpt(?:,parsep=0pt)?", "", value)
     renders = {compact(render_body(result, legacy_achievements=old_titles, legacy_education=old_schools))
                for old_titles in (False, True) for old_schools in (False, True)}
     if compact(body) not in renders:

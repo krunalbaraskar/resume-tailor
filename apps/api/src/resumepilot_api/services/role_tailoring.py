@@ -17,11 +17,13 @@ from resumepilot_api.agent import prompts
 from resumepilot_api.domain.resume import Resume, SkillGroup
 from resumepilot_api.ports.llm import LLMPort
 from resumepilot_api.services.bullet_diversity import restates
+from resumepilot_api.services.claims import known_technology
 from resumepilot_api.services.grounding import (
     contains_phrase,
     contains_skill,
     normalized,
 )
+from resumepilot_api.services.polish import introduces, label_key, skill_key
 from resumepilot_api.services.structured import extract_json
 from resumepilot_api.services.tailoring_inventory import TailoringInventory
 
@@ -33,7 +35,7 @@ MAX_RANKED_BULLETS = 6  # per entry, in the model's relevance order
 # Bullets offered per page. Deliberately a little more than a typical page holds: the PDF is
 # measured afterwards and the least relevant bullets are trimmed until it fits, so a sparse
 # candidate gets a full page instead of two bullets per entry.
-BULLETS_PER_PAGE = 16
+BULLETS_PER_PAGE = 18
 MAX_SKILLS = 24
 # Name, contacts, education and achievements are always on the resume; the model only orders
 # achievements. Page fitting may still drop the last ones, never below one.
@@ -175,12 +177,12 @@ def compose_resume(plan: RolePlan, inventory: TailoringInventory) -> Resume:
         label = plan.skill_labels.get(key) or label
         if normalized(label) == "additional technologies":
             label = "Technologies"
-        if normalized(value) in seen_skills:
+        if skill_key(value) in seen_skills:
             continue
-        seen_skills.add(normalized(value))
-        # Groups are keyed by label, so two source groups both called "Additional
-        # technologies" (one from the resume, one from notes) print as one line.
-        group_key = normalized(label)
+        seen_skills.add(skill_key(value))
+        # Groups are keyed by what their label means: "Additional technologies" from the resume
+        # and from notes, or "Backend Development" and "Backend & APIs", print as one line.
+        group_key = label_key(label)
         if group_key not in groups:
             groups[group_key] = SkillGroup(label=label, items=[])
         if len(groups[group_key].items) < 40:
@@ -505,6 +507,8 @@ def _allocate_bullets(entries, ranked, budget: int, jd_terms: list[str] | tuple 
         queue = [key for key in rank.bullet_ids if key in texts]
         if entry.section == "projects":
             queue += [fact.id for fact in entry.bullets if fact.id not in queue]
+            # A project opens with what it is; details of its internals mean little before that.
+            queue.sort(key=lambda key: not introduces(entry.name, texts[key]))
             cap, floor = (4 if projects <= 2 else 3), 2
         else:
             cap, floor = (6 if jobs == 1 else 5 if jobs == 2 else 4), 1
@@ -553,6 +557,15 @@ def _allocate_bullets(entries, ranked, budget: int, jd_terms: list[str] | tuple 
                                      if fact.id not in chosen[entry.id] and fact.id not in queues[entry.id]
                                      and any(contains_skill(term, fact.text) for term in jd_terms)]
         fill()
+    if total < budget - 4:
+        # Still room: a job shown with a single line looks abandoned, so even a weakly related
+        # one gets a second: what the model ranked next, or a bullet that uses a technology the
+        # JD names. Nothing unrelated is added, and on a full page it stays at one.
+        for entry in order:
+            if entry.section == "experience" and len(chosen[entry.id]) == 1:
+                queues[entry.id] += [fact.id for fact in entry.bullets if fact.id not in chosen[entry.id]
+                                     and any(contains_skill(term, fact.text) for term in jd_terms)]
+                total += take(entry.id)
     return chosen
 
 
@@ -646,8 +659,10 @@ async def select_for_role(
         # A small model gets a short, pre-filtered list (a 3B model given 60 skills copies them all).
         skill_payload["skills"] = _skills_for_evidence(catalog, skill_payload["selected_evidence"], jd)
     allowed_ids = [item["id"] for group in skill_payload["skills"] for item in group["items"]]
-    labels = list(dict.fromkeys([*(group.label for group in inventory.skills
-                                   if normalized(group.label) != "additional technologies"), *SKILL_CATEGORIES]))[:24]
+    own_labels = [group.label for group in inventory.skills if normalized(group.label) != "additional technologies"]
+    # The candidate's own wording wins over a standard label that means the same.
+    taken = {label_key(label) for label in own_labels}
+    labels = list(dict.fromkeys([*own_labels, *(label for label in SKILL_CATEGORIES if label_key(label) not in taken)]))[:24]
     skill_schema = SkillSelection.model_json_schema()
     achievement_ids = [item["id"] for item in catalog["achievements"]]
     if achievement_ids:
@@ -678,7 +693,8 @@ async def select_for_role(
             data = await _complete(llm, prompts.ROLE_SKILLS_SYSTEM, skill_payload, max_tokens=900, schema=skill_schema)
             calls += 1
             skills = SkillSelection.model_validate(data)
-            plan.achievement_ids = skills.achievement_ids
+            # A repeated or made-up id is dropped, not a reason to lose the whole build.
+            plan.achievement_ids = [key for key in dict.fromkeys(skills.achievement_ids) if key in achievement_ids]
             if skills.skill_groups:
                 ids: list[str] = []
                 plan.skill_labels = {}
@@ -690,7 +706,7 @@ async def select_for_role(
                                 plan.skill_labels[key] = group.label
                 plan.skill_ids = ids[:MAX_SKILLS]
             else:
-                plan.skill_ids = list(skills.skill_ids)
+                plan.skill_ids = [key for key in dict.fromkeys(skills.skill_ids) if key in allowed_ids][:MAX_SKILLS]
             if not small:
                 # Grounded safety net (a fallback model dropped React Native while two chosen
                 # bullets were React Native work): a skill from the candidate's own labelled
@@ -709,7 +725,10 @@ async def select_for_role(
                         continue
                     for j, item in enumerate(group.items, 1):
                         name = re.sub(r"\s+\d+(?:\.\d+)*$", "", item.split(" (")[0].strip())
+                        # Widely known technologies only: a niche library (discord.py) the model
+                        # left out is already named beside its project.
                         if (len(plan.skill_ids) < MAX_SKILLS and normalized(item) not in listed
+                                and (known_technology(name) or contains_skill(name, jd))
                                 and contains_skill(name, chosen_text)):
                             plan.skill_ids.append(f"S{i}.I{j}")
                             listed.add(normalized(item))
@@ -728,15 +747,25 @@ async def select_for_role(
                 for entry in projects:
                     for technology in entry.data.tech:
                         key = known_skills.get(normalized(technology))
-                        if key and key not in plan.skill_ids and len(plan.skill_ids) < 40:
+                        # Well-known ones only: a project's whole package list is not a skills section.
+                        if (key and key not in plan.skill_ids and len(plan.skill_ids) < MAX_SKILLS
+                                and (known_technology(technology) or contains_skill(technology, jd))):
                             plan.skill_ids.append(key)
             validate_plan(plan, inventory, jd)
             if inventory.skills and not plan.skill_ids:
                 raise RolePlanError("Select at least one documented skill relevant to the job.")
             break
         except (ValidationError, RolePlanError) as exc:
+            log.warning("skill_selection_invalid attempt=%d error=%s", attempt + 1, str(exc)[:200])
             if attempt:
-                raise RolePlanError("The model couldn't select verified skills. No resume was saved.") from exc
+                # The evidence is chosen and checked; only the skills line is missing. List the
+                # documented skills that the evidence or the job names.
+                plan.skill_labels, plan.achievement_ids = {}, []
+                plan.skill_ids = [item["id"] for group in _skills_for_evidence(
+                    catalog, skill_payload["selected_evidence"], jd) for item in group["items"]
+                    if known_technology(item["text"]) or contains_skill(item["text"], jd)][:MAX_SKILLS]
+                validate_plan(plan, inventory, jd)
+                break
             skill_payload["correction"] = str(exc)[:250]
     chosen = list(dict.fromkeys(plan.achievement_ids))
     plan.achievement_ids = [*chosen, *(key for key in (f"A{i}" for i in range(1, len(inventory.achievements) + 1))

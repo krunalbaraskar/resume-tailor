@@ -18,7 +18,7 @@ _INSTRUCTIONS = re.compile(
     r"\[/?INST\]|<\|(?:im_start|system|assistant)|</?(?:system|assistant|evidence|jd|question)\b",
     re.IGNORECASE,
 )
-_BULLET = re.compile(r"^\s*(?:[-*â€¢â—â–ªâ€“â€”]\s*|\d+[.)]\s+)")
+_BULLET = re.compile(r"^\s*(?:[-*•●▪–—]\s*|\d+[.)]\s+)")
 
 
 def normalized(text: str) -> str:
@@ -76,7 +76,7 @@ def explicit_candidate_name(text: str) -> str | None:
     lines = [line.strip() for line in safe_source(text).splitlines() if line.strip()]
     if len(lines) >= 2 and re.search(r"[\w.+-]+@[\w.-]+\.[a-z]{2,}", " ".join(lines[1:3]), re.IGNORECASE):
         name = lines[0]
-        if re.fullmatch(r"[^\W\d_]+(?:[ .'â€™-]+[^\W\d_]+){1,4}", name):
+        if re.fullmatch(r"[^\W\d_]+(?:[ .'’-]+[^\W\d_]+){1,4}", name):
             return name
     return None
 
@@ -98,7 +98,7 @@ def explicit_employment(text: str) -> list[dict[str, str]]:
             company, title, dates = lines[i:i + 3]
             if (len(company) <= 120 and not company.endswith((".", ":"))
                     and len(title) <= 120 and occupation.search(title)
-                    and re.fullmatch(r"[\w ,./â€“â€”-]{4,60}", dates)
+                    and re.fullmatch(r"[\w ,./–—-]{4,60}", dates)
                     and re.search(r"\b(?:19|20)\d{2}\b", dates)):
                 records.append({"company": company, "title": title, "dates": dates})
     return records[:12]

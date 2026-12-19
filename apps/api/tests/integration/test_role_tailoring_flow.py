@@ -330,7 +330,20 @@ def test_fresh_build_from_a_selected_incomplete_snapshot_still_performs_role_sel
     assert saved(bad_id)[0] == {"skills": [{"label": "Languages", "items": ["Python"]}]}
 
 
-@pytest.mark.parametrize("fault", ["requirements", "entry", "bullet", "skills"])
+def test_an_invalid_skills_choice_still_builds_from_documented_skills_only(client, make_user, monkeypatch):
+    # The evidence is already chosen and checked by then: losing the whole resume helped nobody.
+    model = EditorialModel(fault="skills")
+    monkeypatch.setattr(chat_router, "get_llm", lambda: model)
+    user = make_user()
+    sid, original, _, _ = create_source_session(client, user)
+    result = saved(output_event(ask(client, user, sid))["output_id"])[0]
+    listed = {item for group in result["skills"] for item in group["items"]}
+    documented = {item for group in original.skills for item in group.items} | {t for p in original.projects for t in p.tech}
+    assert listed and listed <= documented
+    assert_core_metadata(result, original)
+
+
+@pytest.mark.parametrize("fault", ["requirements", "entry", "bullet"])
 def test_invalid_editorial_plans_do_not_publish_original_or_fabricated_fallbacks(client, make_user, monkeypatch, fault):
     model = EditorialModel(fault=fault)
     monkeypatch.setattr(chat_router, "get_llm", lambda: model)
